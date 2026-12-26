@@ -55,7 +55,7 @@ function App() {
   if (!isSupabaseConfigured || !db) return <SetupScreen />
   if (authLoading || (session && profileLoading && !profile)) return <LoadingScreen label="Preparando seu CineState..." />
   if (!session) return <AuthScreen error={authError} onError={setAuthError} />
-  if (!profile && authError) return <div className="screen-center"><p>Não foi possível carregar seu perfil.</p><button className="primary-button" onClick={() => void loadProfile()}>Tentar de novo</button></div>
+  if (!profile && authError) return <div className="screen-center"><p>{authError}</p><button className="primary-button" onClick={() => void loadProfile()}>Tentar de novo</button></div>
   if (!profile || !profile.onboarded) return <ProfileSetup user={session.user} onComplete={setProfile} />
   return <Dashboard session={session} profile={profile} onProfileChange={setProfile} />
 }
