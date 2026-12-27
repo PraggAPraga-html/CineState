@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ChangeEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ChangeEvent, type ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import {
   ArrowDown, ArrowLeft, ArrowUpRight, Bookmark, Check, Clapperboard,
@@ -13,6 +13,7 @@ import type { CineGroup, GroupMember, GroupMovie, GroupRating, Movie, PersonalMo
 import { AvatarCropper, SocialPage } from './Social'
 
 const db = supabase!
+const STORAGE_NAV_KEY = 'cinestate:nav:v1'
 const tabs: { id: Tab; label: string; icon: typeof Home }[] = [
   { id: 'home', label: 'Início', icon: Home },
   { id: 'explore', label: 'Explorar', icon: Compass },
@@ -20,6 +21,31 @@ const tabs: { id: Tab; label: string; icon: typeof Home }[] = [
   { id: 'groups', label: 'Grupos', icon: Users },
   { id: 'profile', label: 'Perfil', icon: UserRound },
 ]
+
+type SavedNavState = {
+  tab?: Tab
+  activeGroupId?: string | null
+  social?: string | null
+}
+
+function readSavedNav(): SavedNavState {
+  try {
+    const raw = window.sessionStorage.getItem(STORAGE_NAV_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as SavedNavState
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeSavedNav(next: SavedNavState) {
+  try {
+    window.sessionStorage.setItem(STORAGE_NAV_KEY, JSON.stringify(next))
+  } catch {
+    // ignora erro de storage
+  }
+}
 
 function App() {
   const [session, setSession] = useState<Session | null>(null)
@@ -30,16 +56,24 @@ function App() {
 
   useEffect(() => {
     if (!db) return
+    let alive = true
     db.auth.getSession().then(({ data }) => {
+      if (!alive) return
       setSession(data.session)
       setAuthLoading(false)
     })
-    const { data: listener } = db.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession)
-      if (!nextSession) setProfile(null)
+    const { data: listener } = db.auth.onAuthStateChange((event, nextSession) => {
+      if (!alive) return
+      setSession(prev => nextSession ?? (event === 'SIGNED_OUT' ? null : prev))
+      if (event === 'SIGNED_OUT' || !nextSession) {
+        if (event === 'SIGNED_OUT') setProfile(null)
+      }
       setAuthLoading(false)
     })
-    return () => listener.subscription.unsubscribe()
+    return () => {
+      alive = false
+      listener.subscription.unsubscribe()
+    }
   }, [])
 
   const loadProfile = useCallback(async () => {
@@ -114,7 +148,8 @@ function ProfileSetup({ user, onComplete }: { user: Session['user']; onComplete:
 
 type DashboardProps = { session: Session; profile: Profile; onProfileChange: (profile: Profile) => void }
 function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
-  const [tab, setTab] = useState<Tab>('home')
+  const initialNav = useMemo(() => readSavedNav(), [])
+  const [tab, setTab] = useState<Tab>(initialNav.tab ?? 'home')
   const [watched, setWatched] = useState<PersonalMovie[]>([])
   const [watchlist, setWatchlist] = useState<WatchlistMovie[]>([])
   const [groups, setGroups] = useState<CineGroup[]>([])
@@ -128,8 +163,16 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   const [activeGroup, setActiveGroup] = useState<CineGroup | null>(null)
   const [mobileMenu, setMobileMenu] = useState(false)
 
-  const [social, setSocial] = useState<string | null>(null)
+  const [social, setSocial] = useState<string | null>(initialNav.social ?? null)
   const [pending, setPending] = useState(0)
+
+  const navStackRef = useRef<SavedNavState[]>([])
+  const ignoringPopRef = useRef(false)
+  const prevNavRef = useRef<SavedNavState>({
+    tab: initialNav.tab ?? 'home',
+    activeGroupId: initialNav.activeGroupId ?? null,
+    social: initialNav.social ?? null,
+  })
 
   const notify = useCallback((message: string) => { setToast(message); window.setTimeout(() => setToast(''), 3200) }, [])
   const refreshPersonal = useCallback(async () => {
@@ -147,14 +190,60 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       const { data } = await db.from('cine_groups').select('*').in('id', groupIds).order('created_at', { ascending: false })
       const mapped = (data ?? []).map((g: CineGroup) => ({ ...g, role: (groupsRes.data ?? []).find((m: { group_id: string }) => m.group_id === g.id)?.role }))
       setGroups(mapped as CineGroup[])
+      if (initialNav.activeGroupId) {
+        const savedGroup = mapped.find((g: CineGroup) => g.id === initialNav.activeGroupId)
+        if (savedGroup) setActiveGroup(savedGroup as CineGroup)
+      }
     } else setGroups([])
-  }, [session.user.id, notify])
+  }, [session.user.id, notify, initialNav.activeGroupId])
 
   const checkRequests = useCallback(async () => {
     const { count } = await db.from('friendships').select('*', { count: 'exact', head: true }).eq('addressee', session.user.id).eq('status', 'pending')
     setPending(count ?? 0)
   }, [session.user.id])
   useEffect(() => { void checkRequests() }, [checkRequests, tab, social])
+
+  useEffect(() => {
+    writeSavedNav({ tab, activeGroupId: activeGroup?.id ?? null, social })
+    const current: SavedNavState = { tab, activeGroupId: activeGroup?.id ?? null, social }
+    const prev = prevNavRef.current
+    const changed = prev.tab !== current.tab || prev.activeGroupId !== current.activeGroupId || prev.social !== current.social
+    if (changed) {
+      if (!ignoringPopRef.current) {
+        navStackRef.current.push(prev)
+        window.history.pushState({ cineStateNav: navStackRef.current.length }, '')
+      }
+      ignoringPopRef.current = false
+      prevNavRef.current = current
+    }
+  }, [tab, activeGroup?.id, social])
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (selectedMovie) {
+        setSelectedMovie(null)
+        return
+      }
+      if (mobileMenu) {
+        setMobileMenu(false)
+        return
+      }
+      const prev = navStackRef.current.pop()
+      if (prev) {
+        ignoringPopRef.current = true
+        setSocial(prev.social ?? null)
+        if (prev.activeGroupId) {
+          const found = groups.find(g => g.id === prev.activeGroupId) ?? null
+          setActiveGroup(found)
+        } else {
+          setActiveGroup(null)
+        }
+        setTab(prev.tab ?? 'home')
+      }
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [selectedMovie, mobileMenu, groups])
 
   useEffect(() => {
     let alive = true
@@ -186,6 +275,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
 
   async function openMovie(movie: Movie) {
     setMovieBusy(true)
+    window.history.pushState({ cineStateMovie: movie.id }, '')
     try {
       const details = await getMovie(movie.id)
       setSelectedMovie(details)
@@ -194,7 +284,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   }
 
   async function updateProfile(next: Profile) { onProfileChange(next); notify('Perfil atualizado!') }
-  async function signOut() { await db.auth.signOut() }
+  async function signOut() { window.sessionStorage.removeItem(STORAGE_NAV_KEY); await db.auth.signOut() }
 
   const navTo = (next: Tab) => { setTab(next); setActiveGroup(null); setSocial(null); setMobileMenu(false) }
   return <div className="app-shell">
