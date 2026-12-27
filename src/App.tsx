@@ -247,7 +247,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
 
   const activeChatRef = useRef<string | null>(chatUserId)
   activeChatRef.current = chatUserId
-  const senderCacheRef = useRef>(new Map())
+  const senderCacheRef = useRef<Map<string, string>>(new Map())
 
   const navStackRef = useRef<SavedNavState[]>([])
   const ignoringPopRef = useRef(false)
@@ -365,7 +365,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
 
           void refreshUnread()
 
-          let senderName = senderCacheRef.current.get(msg.sender_id)
+          let senderName: string = senderCacheRef.current.get(msg.sender_id) ?? ''
           if (!senderName) {
             const { data } = await db.from('profiles').select('display_name,username').eq('id', msg.sender_id).maybeSingle()
             senderName = data?.display_name || data?.username || 'Nova mensagem'
