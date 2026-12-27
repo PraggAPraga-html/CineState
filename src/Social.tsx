@@ -8,6 +8,7 @@ import {
   type PointerEvent,
   type CSSProperties,
 } from 'react'
+import type { RealtimeChannel } from '@supabase/supabase-js'
 import { ArrowLeft, Check, CheckCheck, CornerUpLeft, Film, MessageCircle, Pencil, Search, Send, SmilePlus, Trash2, X } from 'lucide-react'
 import { supabase } from './lib/supabase'
 import { getMovie, getMovies, getTrending, isTmdbConfigured, poster, searchMovies } from './lib/tmdb'
@@ -558,7 +559,7 @@ export function FullScreenChatPage({
 
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const typingTimerRef = useRef<number | null>(null)
-  const channelRef = useRef<ReturnType<typeof db.channel> | null>(null)
+  const channelRef = useRef<RealtimeChannel | null>(null)
   const onReadRef = useRef(onReadMessages)
   onReadRef.current = onReadMessages
   const isOnline = onlineUsers.has(otherId)
@@ -1042,7 +1043,7 @@ export function SocialPage({
       ...list.map(f => (f.requester === me ? f.addressee : f.requester)),
       ...Object.keys(map),
     ])]
-    const res = ids.length ? await db.from('profiles').select('*').in('id', ids) : { data: [] }
+    const res = ids.length ? await db.from('profiles').select('*').in('id', ids) : { data: [] as ProfileWithPresence[] }
     setPeople((res.data ?? []) as ProfileWithPresence[])
   }, [me, notify])
 
