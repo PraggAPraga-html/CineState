@@ -1426,7 +1426,7 @@ else { notify(isOwner ? 'Grupo excluído.' : 'Você saiu do grupo.'); await onLe
 <label>Nome do grupo<input value={editName} onChange={e => setEditName(e.target.value)} minLength={2} maxLength={50} required /></label>
 <label>Descrição <span className="muted">(opcional)</span><textarea value={editDescription} onChange={e => setEditDescription(e.target.value)} maxLength={240} placeholder="Qual é a proposta do clube?" /></label>
 <div className="edit-avatar-row">
-<label className="upload-button"><Camera size={15} /> {uploadingCover ? 'Enviando capa...' : 'Escolher foto de capa'}<input type="file" accept="image/" onChange={e => void uploadCover(e)} hidden disabled={uploadingCover} /></label>
+<label className="upload-button"><Camera size={15} /> {uploadingCover ? 'Enviando capa...' : 'Escolher foto de capa'}<input type="file" accept="image/*" onChange={e => void uploadCover(e)} hidden disabled={uploadingCover} /></label>
 {editImageUrl && <button type="button" className="outline-button" onClick={() => setEditImageUrl('')}>Remover capa</button>}
 <span className="muted">Até 15 MB</span>
 </div>
