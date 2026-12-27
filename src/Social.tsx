@@ -8,7 +8,7 @@ import {
   type PointerEvent,
   type CSSProperties,
 } from 'react'
-import { ArrowLeft, Check, CornerUpLeft, Film, MessageCircle, Pencil, Search, Send, SmilePlus, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Check, CheckCheck, CornerUpLeft, Film, MessageCircle, Pencil, Search, Send, SmilePlus, Trash2, X } from 'lucide-react'
 import { supabase } from './lib/supabase'
 import { getMovie, getMovies, getTrending, isTmdbConfigured, poster, searchMovies } from './lib/tmdb'
 import type { Movie, Profile, PersonalMovie, WatchlistMovie } from './types'
@@ -494,9 +494,24 @@ function MessageBubble({
         </div>
       )}
 
-      <div className="muted" style={{ fontSize: '0.72rem', textAlign: mine ? 'right' : 'left', opacity: 0.85 }}>
-        {formatMessageTime(message.created_at)}
-        {message.edited_at ? ' · editada' : ''}
+      <div
+        className="muted"
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: mine ? 'flex-end' : 'flex-start',
+          gap: 4,
+          fontSize: '0.72rem',
+          opacity: 0.85,
+        }}
+      >
+        <span>{formatMessageTime(message.created_at)}</span>
+        {message.edited_at && <span>· editada</span>}
+        {mine && (
+          message.read_at
+            ? <CheckCheck size={13} color="#f4c84b" aria-label="Lida" />
+            : <Check size={13} aria-label="Enviada" />
+        )}
       </div>
     </div>
   )
