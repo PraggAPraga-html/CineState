@@ -1,11 +1,14 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
   type FormEvent,
   type PointerEvent,
   type CSSProperties,
+  type ReactNode,
 } from 'react'
 import { supabase } from './lib/supabase'
 import { getMovies, isTmdbConfigured, poster } from './lib/tmdb'
@@ -36,6 +39,107 @@ const row: CSSProperties = {
 
 type ProfileTab = 'watched' | 'watchlist' | 'reviews'
 
+// ---------- Online, offline e visto por último ----------
+const OnlineContext = createContext<Set<string>>(new Set())
+
+export function PresenceProvider({ me, children }: { me: string; children: ReactNode }) {
+  const [online, setOnline] = useState<Set<string>>(new Set())
+
+  useEffect(() => {
+    let subscribed = false
+    const touch = () => {
+      void db.from('profiles').update({ last_seen_at: new Date().toISOString() }).eq('id', me).then(() => {})
+    }
+    const channel = db.channel('presence:cinestate', { config: { presence: { key: me } } })
+
+    // online = app aberto e visível na tela
+    const announce = () => {
+      touch()
+      if (!subscribed) return
+      if (document.visibilityState === 'visible') void channel.track({ at: Date.now() })
+      else void channel.untrack()
+    }
+
+    channel
+      .on('presence', { event: 'sync' }, () => setOnline(new Set(Object.keys(channel.presenceState()))))
+      .subscribe((status: string) => {
+        subscribed = status === 'SUBSCRIBED'
+        if (subscribed) announce()
+        else setOnline(new Set())
+      })
+
+    const heartbeat = window.setInterval(() => {
+      if (document.visibilityState === 'visible') touch()
+    }, 45_000)
+    document.addEventListener('visibilitychange', announce)
+    window.addEventListener('pagehide', touch)
+
+    return () => {
+      window.clearInterval(heartbeat)
+      document.removeEventListener('visibilitychange', announce)
+      window.removeEventListener('pagehide', touch)
+      void db.removeChannel(channel)
+    }
+  }, [me])
+
+  return <OnlineContext.Provider value={online}>{children}</OnlineContext.Provider>
+}
+
+export function PresenceAvatar({ userId, children }: { userId: string; children: ReactNode }) {
+  const isOnline = useContext(OnlineContext).has(userId)
+  return (
+    <div style={{ position: 'relative', display: 'inline-block', flex: '0 0 auto' }}>
+      {children}
+      <i
+        title={isOnline ? 'Online' : 'Offline'}
+        style={{
+          position: 'absolute', right: 0, bottom: 0, width: 11, height: 11, borderRadius: '50%',
+          border: '2px solid #071225', background: isOnline ? '#3ddc84' : '#8a93a5',
+        }}
+      />
+    </div>
+  )
+}
+
+function lastSeenText(value: string) {
+  const date = new Date(value)
+  const minutes = Math.floor((Date.now() - date.getTime()) / 60_000)
+  if (minutes < 1) return 'agora há pouco'
+  if (minutes < 60) return `há ${minutes} min`
+  const time = date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+  const yesterday = new Date()
+  yesterday.setDate(yesterday.getDate() - 1)
+  if (date.toDateString() === new Date().toDateString()) return `hoje às ${time}`
+  if (date.toDateString() === yesterday.toDateString()) return `ontem às ${time}`
+  return `em ${date.toLocaleDateString('pt-BR')} às ${time}`
+}
+
+export function LastSeen({ userId }: { userId: string }) {
+  const isOnline = useContext(OnlineContext).has(userId)
+  const [seen, setSeen] = useState<{ value: string | null; checked: number }>({ value: null, checked: 0 })
+
+  useEffect(() => {
+    if (isOnline) return
+    let alive = true
+    const fetchSeen = async () => {
+      const { data } = await db.from('profiles').select('last_seen_at').eq('id', userId).maybeSingle()
+      if (alive) setSeen({ value: data?.last_seen_at ?? null, checked: Date.now() })
+    }
+    void fetchSeen()
+    const timer = window.setInterval(() => void fetchSeen(), 30_000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [userId, isOnline])
+
+  return (
+    <small style={{ display: 'block', fontSize: 11, color: isOnline ? '#3ddc84' : '#8a93a5' }}>
+      {isOnline ? 'online' : seen.value ? `visto por último ${lastSeenText(seen.value)}` : 'offline'}
+    </small>
+  )
+}
+
 function Pic({ p, size = 'sm' }: { p: Profile; size?: 'sm' | 'lg' }) {
   return (
     <div className={`avatar avatar-${size}`}>
@@ -52,32 +156,44 @@ function formatDate(value: string) {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString('pt-BR')
 }
 
-function DirectChat({
+export function ChatPage({
   me,
   otherId,
-  otherName,
+  onBack,
+  onOpenProfile,
   notify,
 }: {
   me: string
   otherId: string
-  otherName: string
+  onBack: () => void
+  onOpenProfile: (id: string) => void
   notify: (m: string) => void
 }) {
+  const [other, setOther] = useState<Profile | null>(null)
   const [messages, setMessages] = useState<DirectMessage[]>([])
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
-  const bottomRef = useRef<HTMLDivElement | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
+
+  const addMessages = useCallback((incoming: DirectMessage[]) => {
+    setMessages(prev => {
+      const byId = new Map([...prev, ...incoming].map(m => [m.id, m]))
+      return [...byId.values()].sort((x, y) => x.created_at.localeCompare(y.created_at))
+    })
+  }, [])
 
   useEffect(() => {
-    if (!me || !otherId || me === otherId) return
     let alive = true
+
+    void db.from('profiles').select('*').eq('id', otherId).maybeSingle()
+      .then(({ data }) => { if (alive && data) setOther(data as Profile) })
 
     async function loadMessages() {
       const { data, error } = await db
         .from('direct_messages')
         .select('*')
         .or(`and(sender_id.eq.${me},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${me})`)
-        .order('created_at', { ascending: true })
+        .order('created_at', { ascending: false })
         .limit(100)
 
       if (!alive) return
@@ -85,35 +201,35 @@ function DirectChat({
         notify('Não foi possível carregar o chat. Confira a tabela direct_messages.')
         return
       }
-      setMessages((data ?? []) as DirectMessage[])
+      addMessages((data ?? []) as DirectMessage[])
     }
-
-    void loadMessages()
 
     const channel = db
       .channel(`dm:${[me, otherId].sort().join(':')}`)
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'direct_messages' },
-        payload => {
-          const msg = payload.new as DirectMessage
-          const isPair =
-            (msg.sender_id === me && msg.recipient_id === otherId) ||
-            (msg.sender_id === otherId && msg.recipient_id === me)
-          if (!isPair) return
-          setMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]))
-        }
-      )
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'direct_messages' }, payload => {
+        const msg = payload.new as DirectMessage
+        const isPair =
+          (msg.sender_id === me && msg.recipient_id === otherId) ||
+          (msg.sender_id === otherId && msg.recipient_id === me)
+        if (isPair) addMessages([msg])
+      })
       .subscribe()
+
+    void loadMessages()
+    // ao voltar para o app, busca o que chegou enquanto estava em segundo plano
+    const onVisible = () => { if (document.visibilityState === 'visible') void loadMessages() }
+    document.addEventListener('visibilitychange', onVisible)
 
     return () => {
       alive = false
+      document.removeEventListener('visibilitychange', onVisible)
       void db.removeChannel(channel)
     }
-  }, [me, otherId, notify])
+  }, [me, otherId, notify, addMessages])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    const list = listRef.current
+    if (list) list.scrollTop = list.scrollHeight
   }, [messages.length])
 
   async function send(e: FormEvent) {
@@ -130,34 +246,37 @@ function DirectChat({
     if (error) {
       notify(error.message)
     } else if (data) {
-      const created = data as DirectMessage
-      setMessages(prev => (prev.some(m => m.id === created.id) ? prev : [...prev, created]))
+      addMessages([data as DirectMessage])
       setText('')
     }
     setSending(false)
   }
 
   return (
-    <section className="section-block">
-      <div className="section-heading">
-        <div>
-          <h2>Chat com {otherName}</h2>
-          <p>Mensagens de texto em tempo real.</p>
-        </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, height: 'calc(100dvh - 200px)', minHeight: 320 }}>
+      <div style={{ ...row, flexWrap: 'nowrap' }}>
+        <button type="button" className="back-link" onClick={onBack} aria-label="Voltar">←</button>
+        {other && (
+          <button
+            type="button"
+            onClick={() => onOpenProfile(other.id)}
+            style={{ ...row, flexWrap: 'nowrap', border: 0, background: 'transparent', color: 'inherit', textAlign: 'left', padding: 0 }}
+          >
+            <PresenceAvatar userId={other.id}><Pic p={other} /></PresenceAvatar>
+            <div>
+              <b>{other.display_name}</b>
+              <div className="muted" style={{ fontSize: 12 }}>@{other.username}</div>
+              <LastSeen userId={other.id} />
+            </div>
+          </button>
+        )}
       </div>
 
       <div
+        ref={listRef}
         style={{
-          maxHeight: 300,
-          overflowY: 'auto',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 8,
-          marginBottom: 10,
-          padding: 12,
-          borderRadius: 13,
-          background: 'var(--panel)',
-          border: '1px solid var(--border)',
+          flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8,
+          padding: 12, borderRadius: 13, background: 'var(--panel)', border: '1px solid var(--border)',
         }}
       >
         {messages.length === 0
@@ -171,31 +290,35 @@ function DirectChat({
                   alignSelf: mine ? 'flex-end' : 'flex-start',
                   maxWidth: '80%',
                   padding: '8px 12px',
-                  borderRadius: 12,
-                  background: mine ? 'rgba(244,200,75,.2)' : 'rgba(255,255,255,.08)',
+                  borderRadius: mine ? '14px 14px 4px 14px' : '14px 14px 14px 4px',
+                  background: mine ? '#f4c84b' : '#22395f',
+                  color: mine ? '#10203a' : '#eef3fc',
                   whiteSpace: 'pre-wrap',
+                  overflowWrap: 'anywhere',
                 }}
               >
                 <div>{m.body}</div>
+                <div style={{ fontSize: 10, opacity: 0.65, textAlign: 'right' }}>
+                  {new Date(m.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                </div>
               </div>
             )
           })}
-        <div ref={bottomRef} />
       </div>
 
-      <form onSubmit={e => void send(e)} style={row}>
+      <form onSubmit={e => void send(e)} style={{ ...row, flexWrap: 'nowrap' }}>
         <input
           value={text}
           onChange={e => setText(e.target.value)}
           maxLength={2000}
-          placeholder={`Escreva para ${otherName}...`}
-          style={{ flex: 1, minWidth: 180 }}
+          placeholder="Escreva uma mensagem..."
+          style={{ flex: 1, minWidth: 0, padding: '12px 13px', borderRadius: 10, border: '1px solid var(--border)', background: '#08162c', color: '#eef3fc', fontSize: 16 }}
         />
         <button className="primary-button" disabled={sending || !text.trim()}>
           {sending ? 'Enviando...' : 'Enviar'}
         </button>
       </form>
-    </section>
+    </div>
   )
 }
 
@@ -203,6 +326,7 @@ export function SocialPage({
   userId,
   me,
   onOpen,
+  onOpenChat,
   onBack,
   onOpenMovie,
   onChange,
@@ -211,6 +335,7 @@ export function SocialPage({
   userId: string
   me: string
   onOpen: (id: string) => void
+  onOpenChat: (id: string) => void
   onBack: () => void
   onOpenMovie: (m: Movie) => void
   onChange: () => void
@@ -461,8 +586,8 @@ export function SocialPage({
               style={{ color: 'inherit', textAlign: 'left' }}
               onClick={() => onOpen(p.id)}
             >
-              <Pic p={p} />
-              <div><b>{p.display_name}</b><span>@{p.username}</span></div>
+              <PresenceAvatar userId={p.id}><Pic p={p} /></PresenceAvatar>
+              <div><b>{p.display_name}</b><span>@{p.username}</span><LastSeen userId={p.id} /></div>
             </button>
             {actions(p.id)}
           </div>
@@ -510,23 +635,21 @@ export function SocialPage({
             ? <p className="muted">Perfil não encontrado.</p>
             : <>
               <section className="profile-hero">
-                <Pic p={profile} size="lg" />
+                <PresenceAvatar userId={profile.id}><Pic p={profile} size="lg" /></PresenceAvatar>
                 <div className="profile-hero-info">
                   <h2>{profile.display_name}</h2>
                   <span>@{profile.username}</span>
+                  <LastSeen userId={profile.id} />
                   <p>{profile.bio || 'Ainda não escreveu uma bio.'}</p>
                 </div>
               </section>
 
               {actions(profile.id)}
 
-              {profile.id !== me && (
-                <DirectChat
-                  me={me}
-                  otherId={profile.id}
-                  otherName={profile.display_name}
-                  notify={notify}
-                />
+              {links.some(f => f.status === 'accepted' && (f.requester === profile.id || f.addressee === profile.id)) && (
+                <button type="button" className="primary-button" onClick={() => onOpenChat(profile.id)}>
+                  Chat
+                </button>
               )}
 
               <section className="profile-stats-grid">
