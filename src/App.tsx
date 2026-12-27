@@ -498,17 +498,14 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   const [chatUserId, setChatUserId] = useState<string | null>(initialNav.chatUserId ?? null)
   const [chatAttachment, setChatAttachment] = useState<Movie | null>(null)
   const [onlineUsers, setOnlineUsers] = useState<Set<string>>(() => new Set([session.user.id]))
-  const [unreadBySender, setUnreadBySender] = useState<Record<string, number>>({})
   const [pending, setPending] = useState(0)
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   )
 
-  const totalUnread = useMemo(() => Object.values(unreadBySender).reduce((acc, n) => acc + n, 0), [unreadBySender])
   const activeChatRef = useRef<string | null>(chatUserId)
   activeChatRef.current = chatUserId
-  const senderCacheRef = useRef<Map<string, string>>(new Map())
-  const readInFlightRef = useRef<Map<string, Promise<void>>>(new Map())
+  const senderCacheRef = useRef>(new Map())
   const navStackRef = useRef<SavedNavState[]>([])
   const ignoringPopRef = useRef(false)
   const prevNavRef = useRef<SavedNavState>({
@@ -523,73 +520,12 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     window.setTimeout(() => setToast(''), 3200)
   }, [])
 
-  const clearUnreadForSender = useCallback((senderId: string) => {
-    setUnreadBySender(prev => {
-      if (!prev[senderId]) return prev
-      const next = { ...prev }
-      delete next[senderId]
-      return next
-    })
+  const openChatWithUser = useCallback((otherId: string, attachment: Movie | null = null) => {
+    setChatAttachment(attachment)
+    setChatUserId(otherId)
+    setSocial(null)
+    setMobileMenu(false)
   }, [])
-
-  const refreshUnread = useCallback(async () => {
-    const { data, error } = await db
-      .from('direct_messages')
-      .select('sender_id')
-      .eq('recipient_id', session.user.id)
-      .is('read_at', null)
-    if (error) return
-    const counts: Record<string, number> = {}
-    for (const row of (data ?? []) as { sender_id: string }[]) {
-      counts[row.sender_id] = (counts[row.sender_id] ?? 0) + 1
-    }
-    setUnreadBySender(counts)
-  }, [session.user.id])
-
-  const markMessagesAsRead = useCallback(
-    async (senderId: string) => {
-      if (!senderId || senderId === session.user.id) return
-      clearUnreadForSender(senderId)
-
-      const existing = readInFlightRef.current.get(senderId)
-      if (existing) {
-        await existing
-        return
-      }
-
-      const task = (async () => {
-        const readAt = new Date().toISOString()
-        const { data, error } = await db
-          .from('direct_messages')
-          .update({ read_at: readAt })
-          .eq('recipient_id', session.user.id)
-          .eq('sender_id', senderId)
-          .is('read_at', null)
-          .select('id')
-
-        if (error || !data) {
-          void refreshUnread()
-        }
-      })().finally(() => {
-        readInFlightRef.current.delete(senderId)
-      })
-
-      readInFlightRef.current.set(senderId, task)
-      await task
-    },
-    [session.user.id, clearUnreadForSender, refreshUnread]
-  )
-
-  const openChatWithUser = useCallback(
-    (otherId: string, attachment: Movie | null = null) => {
-      setChatAttachment(attachment)
-      setChatUserId(otherId)
-      setSocial(null)
-      setMobileMenu(false)
-      void markMessagesAsRead(otherId)
-    },
-    [markMessagesAsRead]
-  )
 
   const refreshFriends = useCallback(async () => {
     const { data } = await db.from('friendships').select('*').eq('status', 'accepted')
@@ -661,9 +597,8 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
 
   useEffect(() => {
     void checkRequests()
-    void refreshUnread()
     void refreshFriends()
-  }, [checkRequests, refreshUnread, refreshFriends, tab, social, chatUserId])
+  }, [checkRequests, refreshFriends, tab, social, chatUserId])
 
   useEffect(() => {
     const userId = session.user.id
@@ -674,10 +609,8 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
         if (!msg || msg.sender_id === userId) return
         const tabVisible = document.visibilityState === 'visible' && document.hasFocus()
         if (tabVisible && activeChatRef.current === msg.sender_id) {
-          void markMessagesAsRead(msg.sender_id)
           return
         }
-        void refreshUnread()
         let senderName = senderCacheRef.current.get(msg.sender_id) ?? ''
         if (!senderName) {
           const { data } = await db.from('profiles').select('display_name,username').eq('id', msg.sender_id).maybeSingle()
@@ -692,18 +625,12 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           notify(`${senderName}: ${preview}`)
         }
       })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${userId}` }, () => {
-        void refreshUnread()
-      })
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${userId}` }, () => {
-        void refreshUnread()
-      })
       .subscribe()
 
     return () => {
       void db.removeChannel(channel)
     }
-  }, [session.user.id, notify, refreshUnread, markMessagesAsRead])
+  }, [session.user.id, notify])
 
   useEffect(() => {
     const userId = session.user.id
@@ -906,7 +833,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
               </button>
             )}
             <button className="outline-button" onClick={() => { setChatUserId(null); setSocial('') }}>
-              <Users size={15} /> Amigos{pending > 0 ? ` (${pending})` : ''}{totalUnread > 0 ? ` · ${totalUnread}` : ''}
+              <Users size={15} /> Amigos{pending > 0 ? ` (${pending})` : ''}
             </button>
             <button className="top-avatar" onClick={() => navTo('profile')} title="Abrir perfil">
               <Avatar profile={profile} size="sm" online={onlineUsers.has(profile.id)} />
@@ -921,7 +848,6 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
               onlineUsers={onlineUsers}
               initialAttachment={chatAttachment}
               onClearInitialAttachment={() => setChatAttachment(null)}
-              onReadMessages={markMessagesAsRead}
               onBack={() => { const prev = chatUserId; setChatUserId(null); setSocial(prev) }}
               onOpenMovie={openMovie}
               notify={notify}
@@ -931,13 +857,11 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
               userId={social}
               me={session.user.id}
               onlineUsers={onlineUsers}
-              unreadBySender={unreadBySender}
               onOpen={setSocial}
               onOpenChat={id => openChatWithUser(id)}
               onBack={() => setSocial(social && !activeGroup ? '' : null)}
               onOpenMovie={openMovie}
               onChange={() => { void checkRequests(); void refreshFriends() }}
-              onReadMessages={markMessagesAsRead}
               notify={notify}
             />
           ) : activeGroup ? (
