@@ -1,15 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ChangeEvent, type ReactNode, type MouseEvent as ReactMouseEvent } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import {
-  ArrowDown, ArrowLeft, ArrowUpRight, Bookmark, Check, ChevronLeft, ChevronRight, Clapperboard,
+  ArrowLeft, ArrowUpRight, Bookmark, Check, ChevronLeft, ChevronRight, Clapperboard,
   Compass, Film, Heart, Home, LogOut, Menu, Plus, Search, Settings,
   ShieldCheck, Sparkles, Star, Users, X, CalendarDays, Clock3, UserRound,
   BarChart3, Copy, Camera, CircleHelp, LoaderCircle, SlidersHorizontal, Bell, Send,
 } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
-import { backdrop, discoverMovies, getGenres, getMovie, getMovies, today, getPersonMovies, getPopular, getTopRated, getTrending, isTmdbConfigured, poster, searchMovies, searchPeople } from './lib/tmdb'
-import type { CineGroup, GroupMember, GroupMovie, GroupRating, Movie, PersonalMovie, Profile, Tab, WatchlistMovie } from './types'
+import { backdrop, discoverMovies, getGenres, getMovie, today, getPersonMovies, getPopular, getTopRated, getTrending, isTmdbConfigured, poster, searchMovies, searchPeople } from './lib/tmdb'
+import type {
+  CineGroup as BaseCineGroup, GroupMember, GroupMovie as BaseGroupMovie, GroupRating as BaseGroupRating,
+  Movie, PersonalMovie as BasePersonalMovie, Profile, Tab, WatchlistMovie,
+} from './types'
 import { AvatarCropper, AvatarWithPresence, FullScreenChatPage, SocialPage, type DirectMessage, type Friendship } from './Social'
+
+// Colunas do banco usadas aqui e que não estão declaradas em types.ts
+type CineGroup = BaseCineGroup & { created_by?: string }
+type PersonalMovie = BasePersonalMovie & { id: string; title: string; poster_path: string | null; release_date: string | null; rating?: number | null }
+type GroupMovie = BaseGroupMovie & { id: string; title: string; poster_path: string | null; release_date: string | null; watched: boolean }
+type GroupRating = BaseGroupRating & { id: string; group_movie_id: string }
+
+// Monta um filme a partir de um registro salvo (que não tem imagem de fundo)
+function toMovie(data: Record<string, unknown>): Movie {
+  return { backdrop_path: null, ...data } as unknown as Movie
+}
 
 const db = supabase!
 const STORAGE_NAV_KEY = 'cinestate:nav:v1'
@@ -200,9 +214,7 @@ function App() {
     const { data: listener } = db.auth.onAuthStateChange((event, nextSession) => {
       if (!alive) return
       setSession(prev => nextSession ?? (event === 'SIGNED_OUT' ? null : prev))
-      if (event === 'SIGNED_OUT' || !nextSession) {
-        if (event === 'SIGNED_OUT') setProfile(null)
-      }
+      if (event === 'SIGNED_OUT') setProfile(null)
       setAuthLoading(false)
     })
     return () => {
@@ -382,6 +394,7 @@ function ProfileSetup({ user, onComplete }: { user: Session['user']; onComplete:
     </div>
   )
 }
+
 type DashboardProps = { session: Session; profile: Profile; onProfileChange: (profile: Profile) => void }
 
 function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
@@ -418,7 +431,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
 
   const activeChatRef = useRef<string | null>(chatUserId)
   activeChatRef.current = chatUserId
-  const senderCacheRef = useRef>(new Map())
+  const senderCacheRef = useRef<Map<string, string>>(new Map())
   const hydratedGroupRef = useRef(false)
   const movieHistoryDepthRef = useRef(0)
   const ignoringMoviePopRef = useRef(false)
@@ -611,7 +624,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   useEffect(() => {
     const userId = session.user.id
     const touchLastSeen = () => {
-      void db.from('profiles').update({ last_seen_at: new Date().toISOString() }).eq('id', userId)
+      void db.from('profiles').update({ last_seen_at: new Date().toISOString() }).eq('id', userId).then(() => {})
     }
     touchLastSeen()
     const heartbeat = window.setInterval(touchLastSeen, 60_000)
@@ -930,6 +943,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       </main>
       {selectedMovie && (
         <MovieModal
+          key={selectedMovie.id}
           movie={selectedMovie}
           userId={session.user.id}
           watched={watched.some(m => m.tmdb_id === selectedMovie.id)}
@@ -1010,6 +1024,7 @@ function HomePage({ profile, trending, popular, topRated, watchedCount, groupCou
     </div>
   )
 }
+
 function MovieRow({ title, subtitle, movies, onOpenMovie, loading }: { title: string; subtitle: string; movies: Movie[]; onOpenMovie: (movie: Movie) => void; loading: boolean }) {
   const rowRef = useRef<HTMLDivElement>(null)
   function slide(dir: -1 | 1) {
@@ -1072,12 +1087,13 @@ function ExplorePage({ onOpenMovie }: { onOpenMovie: (movie: Movie) => void }) {
     setSearched(true)
     setSelectedPerson(null)
     try {
-      const list = await discoverMovies({
+      const filters = {
         genreId: genreId ?? undefined,
         sortBy: sort,
         year: yr ? Number(yr) : undefined,
         voteAverageGte: minVote ? Number(minVote) : undefined,
-      })
+      }
+      const list = await discoverMovies(filters as unknown as Parameters<typeof discoverMovies>[0])
       setResults(list)
     } finally {
       setLoading(false)
@@ -1294,7 +1310,7 @@ function PageTitle({ eyebrow, title, subtitle, action }: { eyebrow: string; titl
 
 function ListsPage({ watched, watchlist, onOpenMovie }: { watched: PersonalMovie[]; watchlist: WatchlistMovie[]; onOpenMovie: (movie: Movie) => void }) {
   const [view, setView] = useState<'watched' | 'watchlist'>('watched')
-  const items = view === 'watched' ? watched : watchlist
+  const items = (view === 'watched' ? watched : watchlist) as PersonalMovie[]
   return (
     <div className="page-stack">
       <PageTitle eyebrow="BIBLIOTECA PESSOAL" title="Minha lista" subtitle="Acompanhe o que você já assistiu e o que quer ver em seguida." action={
@@ -1303,7 +1319,7 @@ function ListsPage({ watched, watchlist, onOpenMovie }: { watched: PersonalMovie
       {items.length ? (
         <div className="movie-grid">
           {items.map(item => (
-            <MovieCard key={item.id} movie={{ id: item.tmdb_id, title: item.title, poster_path: item.poster_path, release_date: item.release_date, vote_average: item.rating ?? 0 }} onOpenMovie={onOpenMovie} />
+            <MovieCard key={item.id} movie={toMovie({ id: item.tmdb_id, title: item.title, poster_path: item.poster_path, release_date: item.release_date, vote_average: item.rating ?? 0 })} onOpenMovie={onOpenMovie} />
           ))}
         </div>
       ) : <EmptyState icon={Bookmark} title={view === 'watched' ? 'Nenhum filme assistido ainda' : 'Sua lista está vazia'} description="Abra qualquer filme no catálogo para registrar ou salvar." />}
@@ -1334,9 +1350,11 @@ function GroupsPage({ groups, onOpenGroup, onRefresh, notify }: { groups: CineGr
 
   async function joinGroup(e: FormEvent) {
     e.preventDefault()
-    if (!inviteCode.trim()) return
+    // aceita tanto o código quanto o link de convite completo
+    const code = inviteCode.trim().split('convite=').pop()?.split('&')[0] ?? ''
+    if (!code) return
     setJoining(true)
-    const { error } = await db.rpc('join_group_by_invite', { p_invite_code: inviteCode.trim() })
+    const { error } = await db.rpc('join_group_by_invite', { p_invite_code: code })
     setJoining(false)
     if (error) return notify(error.message)
     setInviteCode('')
@@ -1389,6 +1407,8 @@ function GroupPage({ group, currentUserId, onlineUsers, onBack, onGroupUpdated, 
   const [searching, setSearching] = useState(false)
   const [surprise, setSurprise] = useState<GroupMovie | null>(null)
   const [editing, setEditing] = useState(false)
+  const editingRef = useRef(editing)
+  editingRef.current = editing
   const [editName, setEditName] = useState(group.name)
   const [editDescription, setEditDescription] = useState(group.description ?? '')
   const [savingGroup, setSavingGroup] = useState(false)
@@ -1398,7 +1418,7 @@ function GroupPage({ group, currentUserId, onlineUsers, onBack, onGroupUpdated, 
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmRemoveMemberId, setConfirmRemoveMemberId] = useState<string | null>(null)
   const [confirmRemoveMovieId, setConfirmRemoveMovieId] = useState<string | null>(null)
-  const movieCacheRef = useRef>(new Map())
+  const movieCacheRef = useRef<Map<number, Movie>>(new Map())
 
   const isOwner = useMemo(() => {
     if (groupInfo.created_by === currentUserId) return true
@@ -1416,7 +1436,7 @@ function GroupPage({ group, currentUserId, onlineUsers, onBack, onGroupUpdated, 
     if (groupRes.data) {
       const merged = { ...(groupRes.data as CineGroup), role: group.role }
       setGroupInfo(merged)
-      if (!editing) {
+      if (!editingRef.current) {
         setEditName(merged.name)
         setEditDescription(merged.description ?? '')
       }
@@ -1433,17 +1453,19 @@ function GroupPage({ group, currentUserId, onlineUsers, onBack, onGroupUpdated, 
       for (const p of (profs ?? []) as Profile[]) map[p.id] = p
       setProfiles(map)
     }
-  }, [group.id, group.role, editing, onGroupUpdated])
+  }, [group.id, group.role, onGroupUpdated])
 
+  // só reinicia a tela quando troca de grupo
   useEffect(() => {
     setGroupInfo(group)
     setEditName(group.name)
     setEditDescription(group.description ?? '')
+    setEditing(false)
     setConfirmLeave(false)
     setConfirmDelete(false)
     setConfirmRemoveMemberId(null)
     setConfirmRemoveMovieId(null)
-  }, [group])
+  }, [group.id])
 
   useEffect(() => {
     void load()
@@ -1499,7 +1521,7 @@ function GroupPage({ group, currentUserId, onlineUsers, onBack, onGroupUpdated, 
       movieCacheRef.current.set(item.tmdb_id, details)
       onOpenMovie(details)
     } catch {
-      onOpenMovie({ id: item.tmdb_id, title: item.title, poster_path: item.poster_path, release_date: item.release_date, vote_average: 0 })
+      onOpenMovie(toMovie({ id: item.tmdb_id, title: item.title, poster_path: item.poster_path, release_date: item.release_date, vote_average: 0 }))
     }
   }
 
@@ -1556,10 +1578,14 @@ function GroupPage({ group, currentUserId, onlineUsers, onBack, onGroupUpdated, 
     setSurprise(queue[Math.floor(Math.random() * queue.length)])
   }
 
-  function copyInvite() {
+  async function copyInvite() {
     const url = `${window.location.origin}${window.location.pathname}?convite=${groupInfo.invite_code}`
-    void navigator.clipboard?.writeText(url)
-    notify('Link de convite copiado!')
+    try {
+      await navigator.clipboard.writeText(url)
+      notify('Link de convite copiado!')
+    } catch {
+      notify(`Não foi possível copiar. Código: ${groupInfo.invite_code}`)
+    }
   }
 
   return (
@@ -1572,7 +1598,7 @@ function GroupPage({ group, currentUserId, onlineUsers, onBack, onGroupUpdated, 
               <Settings size={16} /> {editing ? 'Fechar edição' : 'Editar grupo'}
             </button>
           )}
-          <button className="outline-button" onClick={copyInvite}><Copy size={16} /> Convite: <code>{groupInfo.invite_code}</code></button>
+          <button className="outline-button" onClick={() => void copyInvite()}><Copy size={16} /> Convite: <code>{groupInfo.invite_code}</code></button>
           <button className="primary-button" onClick={drawSurprise}><Sparkles size={16} /> Sortear filme</button>
         </div>
       </div>
@@ -1742,6 +1768,7 @@ function SurpriseMovieModal({ item, onClose, onOpen }: { item: GroupMovie; onClo
     </div>
   )
 }
+
 function GroupRatingEditor({ groupMovieId, userId, ratings, profiles, onSaved, notify }: {
   groupMovieId: string; userId: string; ratings: GroupRating[]; profiles: Record<string, Profile>; onSaved: () => Promise<void>; notify: (msg: string) => void
 }) {
@@ -1824,7 +1851,7 @@ function ProfilePage({ profile, watched, watchlist, groups, onlineUsers, onSave,
   const [displayName, setDisplayName] = useState(profile.display_name)
   const [bio, setBio] = useState(profile.bio ?? '')
   const [avatarUrl, setAvatarUrl] = useState(profile.avatar_url ?? '')
-  const [cropSource, setCropSource] = useState<string | null>(null)
+  const [cropFile, setCropFile] = useState<File | null>(null)
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -1841,15 +1868,11 @@ function ProfilePage({ profile, watched, watchlist, groups, onlineUsers, onSave,
     if (!file) return
     if (!file.type.startsWith('image/')) return notify('Escolha uma imagem JPG, PNG ou WEBP.')
     if (file.size > 6 * 1024 * 1024) return notify('A foto precisa ter no máximo 6 MB.')
-
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (typeof reader.result === 'string') setCropSource(reader.result)
-    }
-    reader.readAsDataURL(file)
+    setCropFile(file)
   }
 
   async function applyCroppedAvatar(blob: Blob) {
+    if (uploading) return
     setUploading(true)
     try {
       const path = `${profile.id}/avatar-${Date.now()}.jpg`
@@ -1878,7 +1901,7 @@ function ProfilePage({ profile, watched, watchlist, groups, onlineUsers, onSave,
       }
 
       setAvatarUrl(publicUrl)
-      setCropSource(null)
+      setCropFile(null)
       await onSave(data as Profile)
       notify('Foto de perfil atualizada!')
     } finally {
@@ -1905,7 +1928,8 @@ function ProfilePage({ profile, watched, watchlist, groups, onlineUsers, onSave,
   }
 
   async function removeWatched(tmdbId: number) {
-    await db.from('watched_movies').delete().eq('user_id', profile.id).eq('tmdb_id', tmdbId)
+    const { error } = await db.from('watched_movies').delete().eq('user_id', profile.id).eq('tmdb_id', tmdbId)
+    if (error) return notify(error.message)
     await onRefresh()
     notify('Removido dos assistidos.')
   }
@@ -1970,7 +1994,7 @@ function ProfilePage({ profile, watched, watchlist, groups, onlineUsers, onSave,
           <div className="history-list">
             {watched.map(item => (
               <div key={item.id} className="history-row">
-                <button className="history-title" onClick={() => void onOpenMovie({ id: item.tmdb_id, title: item.title, poster_path: item.poster_path, release_date: item.release_date, vote_average: item.rating ?? 0 })}>
+                <button className="history-title" onClick={() => void onOpenMovie(toMovie({ id: item.tmdb_id, title: item.title, poster_path: item.poster_path, release_date: item.release_date, vote_average: item.rating ?? 0 }))}>
                   <b>{item.title}</b>
                   <span>{item.watched_at || 'Assistido'}{item.rating ? ` • ★ ${Number(item.rating).toFixed(1)}` : ''}</span>
                 </button>
@@ -1981,12 +2005,11 @@ function ProfilePage({ profile, watched, watchlist, groups, onlineUsers, onSave,
         ) : <p className="muted">Você ainda não registrou filmes assistidos.</p>}
       </div>
 
-      {cropSource && (
+      {cropFile && (
         <AvatarCropper
-          imageSrc={cropSource}
-          busy={uploading}
-          onCancel={() => setCropSource(null)}
-          onConfirm={applyCroppedAvatar}
+          file={cropFile}
+          onCancel={() => setCropFile(null)}
+          onDone={blob => void applyCroppedAvatar(blob)}
         />
       )}
     </div>
@@ -1998,10 +2021,29 @@ function MovieModal({ movie, userId, watched, watchlisted, groups, friends, onli
 }) {
   const [rating, setRating] = useState<number | null>(4.5)
   const [review, setReview] = useState('')
-  const [watchedDate, setWatchedDate] = useState(today())
+  const [watchedDate, setWatchedDate] = useState<string>(today())
   const [busy, setBusy] = useState(false)
+  const [loadingRecord, setLoadingRecord] = useState(true)
   const [shareOpen, setShareOpen] = useState(false)
   const [friendSearch, setFriendSearch] = useState('')
+
+  // carrega o registro já salvo, para não sobrescrever nota, comentário e data
+  useEffect(() => {
+    let alive = true
+    async function loadRecord() {
+      const { data, error } = await db.from('watched_movies').select('rating,review,watched_at').eq('user_id', userId).eq('tmdb_id', movie.id).maybeSingle()
+      if (!alive) return
+      if (error) return notify('Não foi possível carregar seu registro. Feche e abra o filme de novo.')
+      if (data) {
+        setRating(data.rating == null ? null : Number(data.rating))
+        setReview(data.review ?? '')
+        if (data.watched_at) setWatchedDate(String(data.watched_at).slice(0, 10))
+      }
+      setLoadingRecord(false)
+    }
+    void loadRecord()
+    return () => { alive = false }
+  }, [userId, movie.id, notify])
 
   const filteredFriends = useMemo(() => {
     const q = friendSearch.trim().toLowerCase()
@@ -2014,8 +2056,9 @@ function MovieModal({ movie, userId, watched, watchlisted, groups, friends, onli
 
   async function markWatched(e: FormEvent) {
     e.preventDefault()
+    if (loadingRecord) return
     setBusy(true)
-    const { error } = await db.from('watched_movies').upsert({ user_id: userId, tmdb_id: movie.id, title: movie.title, poster_path: movie.poster_path, release_date: movie.release_date || null, rating, review: review.trim() || null, watched_at: watchedDate }, { onConflict: 'user_id,tmdb_id' })
+    const { error } = await db.from('watched_movies').upsert({ user_id: userId, tmdb_id: movie.id, title: movie.title, poster_path: movie.poster_path, release_date: movie.release_date || null, rating, review: review.trim() || null, watched_at: watchedDate || today() }, { onConflict: 'user_id,tmdb_id' })
     setBusy(false)
     if (error) return notify(error.message)
     await onRefresh()
@@ -2024,14 +2067,12 @@ function MovieModal({ movie, userId, watched, watchlisted, groups, friends, onli
 
   async function toggleWatchlist() {
     setBusy(true)
-    if (watchlisted) {
-      await db.from('watchlist_movies').delete().eq('user_id', userId).eq('tmdb_id', movie.id)
-      notify('Removido da sua lista.')
-    } else {
-      await db.from('watchlist_movies').upsert({ user_id: userId, tmdb_id: movie.id, title: movie.title, poster_path: movie.poster_path, release_date: movie.release_date || null }, { onConflict: 'user_id,tmdb_id' })
-      notify('Salvo em Quero ver!')
-    }
+    const { error } = watchlisted
+      ? await db.from('watchlist_movies').delete().eq('user_id', userId).eq('tmdb_id', movie.id)
+      : await db.from('watchlist_movies').upsert({ user_id: userId, tmdb_id: movie.id, title: movie.title, poster_path: movie.poster_path, release_date: movie.release_date || null }, { onConflict: 'user_id,tmdb_id' })
     setBusy(false)
+    if (error) return notify(error.message)
+    notify(watchlisted ? 'Removido da sua lista.' : 'Salvo em Quero ver!')
     await onRefresh()
   }
 
@@ -2128,7 +2169,7 @@ function MovieModal({ movie, userId, watched, watchlisted, groups, friends, onli
               </div>
             </div>
             <label>Seu comentário<textarea value={review} onChange={e => setReview(e.target.value)} placeholder="O que você achou do filme?" /></label>
-            <button className="primary-button" disabled={busy}>{busy ? 'Salvando...' : watched ? 'Salvar alterações' : 'Registrar como assistido'}</button>
+            <button className="primary-button" disabled={busy || loadingRecord}>{busy ? 'Salvando...' : watched ? 'Salvar alterações' : 'Registrar como assistido'}</button>
           </form>
         </div>
       </div>
