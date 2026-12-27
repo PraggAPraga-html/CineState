@@ -4,13 +4,13 @@ import {
   ArrowDown, ArrowLeft, ArrowUpRight, Bookmark, Check, ChevronLeft, ChevronRight, Clapperboard,
   Compass, Film, Heart, Home, LogOut, Menu, Plus, Search, Settings,
   ShieldCheck, Sparkles, Star, Users, X, CalendarDays, Clock3, UserRound,
-  BarChart3, Copy, Camera, CircleHelp, LoaderCircle, SlidersHorizontal,
+  BarChart3, Copy, Camera, CircleHelp, LoaderCircle, SlidersHorizontal, Bell,
 } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
 import { backdrop, discoverMovies, getGenres, getMovie, getMovies, today, getPersonMovies, getPopular, getTopRated, getTrending, isTmdbConfigured, poster, searchMovies, searchPeople } from './lib/tmdb'
 import type { CineGroup, GroupMember, GroupMovie, GroupRating, Movie, PersonalMovie, Profile, Tab, WatchlistMovie } from './types'
 
-import { AvatarCropper, AvatarWithPresence, FullScreenChatPage, SocialPage } from './Social'
+import { AvatarCropper, AvatarWithPresence, FullScreenChatPage, SocialPage, type DirectMessage } from './Social'
 
 const db = supabase!
 const STORAGE_NAV_KEY = 'cinestate:nav:v1'
@@ -45,6 +45,71 @@ function writeSavedNav(next: SavedNavState) {
     window.sessionStorage.setItem(STORAGE_NAV_KEY, JSON.stringify(next))
   } catch {
     // ignora erro de storage
+  }
+}
+
+function isMobileViewport(): boolean {
+  if (typeof window === 'undefined') return false
+  return window.matchMedia('(max-width: 820px)').matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+}
+
+function playWaterDropSound() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtx) return
+    const ctx = new AudioCtx()
+    const now = ctx.currentTime
+
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+
+    osc.type = 'sine'
+    osc.frequency.setValueAtTime(540, now)
+    osc.frequency.exponentialRampToValueAtTime(1240, now + 0.13)
+
+    gain.gain.setValueAtTime(0.0001, now)
+    gain.gain.exponentialRampToValueAtTime(0.16, now + 0.018)
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.19)
+
+    osc.connect(gain)
+    gain.connect(ctx.destination)
+
+    osc.start(now)
+    osc.stop(now + 0.21)
+
+    osc.onended = () => {
+      void ctx.close().catch(() => {})
+    }
+  } catch {
+    // ignora bloqueio de áudio antes de interação do usuário
+  }
+}
+
+async function showIncomingMessageNotification(title: string, body: string, senderId: string) {
+  if (typeof window === 'undefined' || !('Notification' in window)) return
+  if (Notification.permission !== 'granted') return
+
+  const options: NotificationOptions = {
+    body,
+    tag: `dm-${senderId}`,
+    icon: '/favicon.ico',
+  }
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration()
+      if (reg) {
+        await reg.showNotification(title, options)
+        return
+      }
+    }
+    const n = new Notification(title, options)
+    n.onclick = () => {
+      window.focus()
+      n.close()
+    }
+  } catch {
+    // ignora falha em ambientes restritos
   }
 }
 
@@ -168,6 +233,13 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   const [chatUserId, setChatUserId] = useState<string | null>(initialNav.chatUserId ?? null)
   const [onlineUsers, setOnlineUsers] = useState<Set<string>>(() => new Set([session.user.id]))
   const [pending, setPending] = useState(0)
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  )
+
+  const activeChatRef = useRef<string | null>(chatUserId)
+  activeChatRef.current = chatUserId
+  const senderCacheRef = useRef>(new Map())
 
   const navStackRef = useRef<SavedNavState[]>([])
   const ignoringPopRef = useRef(false)
@@ -179,6 +251,22 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   })
 
   const notify = useCallback((message: string) => { setToast(message); window.setTimeout(() => setToast(''), 3200) }, [])
+
+  const requestNotifications = useCallback(async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      notify('Seu navegador não suporta notificações.')
+      return
+    }
+    const perm = await Notification.requestPermission()
+    setNotifPermission(perm)
+    if (perm === 'granted') {
+      playWaterDropSound()
+      notify('Notificações ativadas!')
+    } else {
+      notify('Permissão de notificação não concedida.')
+    }
+  }, [notify])
+
   const refreshPersonal = useCallback(async () => {
     const [watchedRes, listRes, groupsRes] = await Promise.all([
       db.from('watched_movies').select('*').eq('user_id', session.user.id).order('watched_at', { ascending: false }),
@@ -211,6 +299,50 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     setPending(count ?? 0)
   }, [session.user.id])
   useEffect(() => { void checkRequests() }, [checkRequests, tab, social, chatUserId])
+
+  useEffect(() => {
+    const userId = session.user.id
+    const channel = db
+      .channel(`realtime:dm-alerts:${userId}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${userId}` },
+        async payload => {
+          const msg = payload.new as DirectMessage
+          if (!msg || msg.sender_id === userId) return
+
+          const tabVisible = document.visibilityState === 'visible' && document.hasFocus()
+          const viewingThisChat = tabVisible && activeChatRef.current === msg.sender_id
+
+          if (viewingThisChat) return
+
+          let senderName = senderCacheRef.current.get(msg.sender_id)
+          if (!senderName) {
+            const { data } = await db.from('profiles').select('display_name,username').eq('id', msg.sender_id).maybeSingle()
+            senderName = data?.display_name || data?.username || 'Nova mensagem'
+            senderCacheRef.current.set(msg.sender_id, senderName)
+          }
+
+          const preview = msg.movie_title
+            ? `${msg.body ? `${msg.body} · ` : ''}Filme: ${msg.movie_title}`
+            : msg.body || 'Enviou uma mensagem'
+
+          if (isMobileViewport()) {
+            void showIncomingMessageNotification(senderName, preview, msg.sender_id)
+          } else if (tabVisible) {
+            playWaterDropSound()
+            notify(`${senderName}: ${preview}`)
+          } else {
+            void showIncomingMessageNotification(senderName, preview, msg.sender_id)
+          }
+        }
+      )
+      .subscribe()
+
+    return () => {
+      void db.removeChannel(channel)
+    }
+  }, [session.user.id, notify])
 
   useEffect(() => {
     const userId = session.user.id
@@ -366,7 +498,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     </aside>
     {mobileMenu && <div className="sidebar-overlay" onClick={() => setMobileMenu(false)} />}
     <main className="main-area">
-      <header className="topbar"><button className="icon-button mobile-menu-button" onClick={() => setMobileMenu(!mobileMenu)}><Menu size={20} /></button><div className="breadcrumb"><span>Seu espaço</span><b>/</b><strong>{breadcrumbLabel}</strong></div><div className="topbar-right"><span className="topbar-date">SEU UNIVERSO, NO SEU RITMO</span><button className="outline-button" onClick={() => { setChatUserId(null); setSocial('') }}><Users size={15} /> Amigos{pending > 0 ? ` (${pending})` : ''}</button><button className="top-avatar" onClick={() => navTo('profile')} title="Abrir perfil"><Avatar profile={profile} size="sm" online={onlineUsers.has(profile.id)} /></button></div></header>
+      <header className="topbar"><button className="icon-button mobile-menu-button" onClick={() => setMobileMenu(!mobileMenu)}><Menu size={20} /></button><div className="breadcrumb"><span>Seu espaço</span><b>/</b><strong>{breadcrumbLabel}</strong></div><div className="topbar-right"><span className="topbar-date">SEU UNIVERSO, NO SEU RITMO</span>{notifPermission === 'default' && <button className="outline-button" onClick={() => void requestNotifications()} title="Ativar notificações de mensagens"><Bell size={15} /> Notificar</button>}<button className="outline-button" onClick={() => { setChatUserId(null); setSocial('') }}><Users size={15} /> Amigos{pending > 0 ? ` (${pending})` : ''}</button><button className="top-avatar" onClick={() => navTo('profile')} title="Abrir perfil"><Avatar profile={profile} size="sm" online={onlineUsers.has(profile.id)} /></button></div></header>
       <div className="page-content">
         {chatUserId ? <FullScreenChatPage me={session.user.id} otherId={chatUserId} onlineUsers={onlineUsers} onBack={() => { const prev = chatUserId; setChatUserId(null); setSocial(prev) }} onOpenMovie={openMovie} notify={notify} /> : social !== null ? <SocialPage userId={social} me={session.user.id} onlineUsers={onlineUsers} onOpen={setSocial} onOpenChat={id => { setChatUserId(id); setSocial(null) }} onBack={() => setSocial(social && !activeGroup ? '' : null)} onOpenMovie={openMovie} onChange={() => void checkRequests()} notify={notify} /> : activeGroup ? <GroupPage group={activeGroup} currentUserId={session.user.id} onlineUsers={onlineUsers} onBack={() => setActiveGroup(null)} onGroupUpdated={handleGroupUpdated} onLeft={async () => { setActiveGroup(null); await refreshPersonal() }} onOpenMovie={openMovie} onOpenProfile={setSocial} notify={notify} /> : tab === 'home' ? <HomePage profile={profile} trending={trending} popular={popular} topRated={topRated} watchedCount={watched.length} groupCount={groups.length} onOpenMovie={openMovie} onExplore={() => navTo('explore')} onGroups={() => navTo('groups')} loading={loadingData} /> : tab === 'explore' ? <ExplorePage onOpenMovie={openMovie} /> : tab === 'lists' ? <ListsPage watched={watched} watchlist={watchlist} onOpenMovie={openMovie} /> : tab === 'groups' ? <GroupsPage groups={groups} onOpenGroup={setActiveGroup} onRefresh={refreshPersonal} notify={notify} /> : <ProfilePage profile={profile} watched={watched} watchlist={watchlist} groups={groups} onlineUsers={onlineUsers} onSave={updateProfile} onOpenMovie={openMovie} onRefresh={refreshPersonal} notify={notify} />}
       </div>
