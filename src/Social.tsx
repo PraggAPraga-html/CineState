@@ -559,6 +559,8 @@ export function FullScreenChatPage({
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const typingTimerRef = useRef<number | null>(null)
   const channelRef = useRef<ReturnType<typeof db.channel> | null>(null)
+  const onReadRef = useRef(onReadMessages)
+  onReadRef.current = onReadMessages
   const isOnline = onlineUsers.has(otherId)
 
   useEffect(() => {
@@ -589,19 +591,19 @@ export function FullScreenChatPage({
     }
   }, [otherId])
 
-  const markIncomingAsRead = useCallback(async () => {
-    await db
-      .from('direct_messages')
-      .update({ read_at: new Date().toISOString() })
-      .eq('recipient_id', me)
-      .eq('sender_id', otherId)
-      .is('read_at', null)
-    onReadMessages?.(otherId)
-  }, [me, otherId, onReadMessages])
-
   useEffect(() => {
     if (!me || !otherId || me === otherId) return
     let alive = true
+
+    async function markIncomingAsRead() {
+      await db
+        .from('direct_messages')
+        .update({ read_at: new Date().toISOString() })
+        .eq('recipient_id', me)
+        .eq('sender_id', otherId)
+        .is('read_at', null)
+      onReadRef.current?.(otherId)
+    }
 
     async function loadMessages() {
       const { data, error } = await db
@@ -662,12 +664,13 @@ export function FullScreenChatPage({
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'message_reactions' }, payload => {
         if (payload.eventType === 'DELETE') {
-          const oldRx = payload.old as { id?: string; message_id?: string } | undefined
+          const oldRx = payload.old as { id?: string } | undefined
           if (!oldRx?.id) return
           setReactionsByMsg(prev => {
-            const next = { ...prev }
-            for (const key of Object.keys(next)) {
-              next[key] = next[key].filter(item => item.id !== oldRx.id)
+            const next: Record<string, MessageReaction[]> = {}
+            for (const key of Object.keys(prev)) {
+              const filtered = prev[key].filter(item => item.id !== oldRx.id)
+              if (filtered.length) next[key] = filtered
             }
             return next
           })
@@ -690,7 +693,7 @@ export function FullScreenChatPage({
       if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current)
       void db.removeChannel(channel)
     }
-  }, [me, otherId, notify, markIncomingAsRead])
+  }, [me, otherId, notify])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
