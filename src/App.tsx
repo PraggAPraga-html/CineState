@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ChangeEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ChangeEvent, type ReactNode, type MouseEvent as ReactMouseEvent } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import {
   ArrowDown, ArrowLeft, ArrowUpRight, Bookmark, Check, ChevronLeft, ChevronRight, Clapperboard,
@@ -111,6 +111,76 @@ async function showIncomingMessageNotification(title: string, body: string, send
   } catch {
     // ignora falha em ambientes restritos
   }
+}
+
+function StarRatingPicker({
+  value,
+  onChange,
+  disabled = false,
+  allowClear = true,
+  ariaLabel = 'Avaliação por estrelas',
+}: {
+  value: number | null
+  onChange: (next: number | null) => void
+  disabled?: boolean
+  allowClear?: boolean
+  ariaLabel?: string
+}) {
+  const [hoverValue, setHoverValue] = useState<number | null>(null)
+  const displayValue = hoverValue ?? value ?? 0
+
+  function calcHalfValue(e: ReactMouseEvent<HTMLButtonElement>, starIndex: number): number {
+    const rect = e.currentTarget.getBoundingClientRect()
+    const isLeftHalf = e.clientX - rect.left < rect.width / 2
+    return starIndex + (isLeftHalf ? 0.5 : 1)
+  }
+
+  function handleClick(e: ReactMouseEvent<HTMLButtonElement>, starIndex: number) {
+    if (disabled) return
+    const next = calcHalfValue(e, starIndex)
+    if (allowClear && value === next) {
+      onChange(null)
+      setHoverValue(null)
+      return
+    }
+    onChange(next)
+  }
+
+  return (
+    <div
+      className={`star-picker ${disabled ? 'is-disabled' : ''}`}
+      role="radiogroup"
+      aria-label={ariaLabel}
+      onMouseLeave={() => setHoverValue(null)}
+      style={{ display: 'inline-flex', alignItems: 'center', gap: 6, userSelect: 'none', touchAction: 'manipulation' }}
+    >
+      {[0, 1, 2, 3, 4].map(starIndex => {
+        const fillRatio = Math.max(0, Math.min(1, displayValue - starIndex))
+        const fillPercent = fillRatio >= 1 ? 100 : fillRatio >= 0.5 ? 50 : 0
+
+        return (
+          <button
+            key={starIndex}
+            type="button"
+            className="star-picker-btn"
+            disabled={disabled}
+            aria-label={`${starIndex + 0.5} ou ${starIndex + 1} estrelas`}
+            onMouseMove={e => setHoverValue(calcHalfValue(e, starIndex))}
+            onClick={e => handleClick(e, starIndex)}
+            style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, padding: 0, border: 0, background: 'transparent', cursor: disabled ? 'default' : 'pointer' }}
+          >
+            <Star size={24} style={{ color: 'rgba(238,242,250,.28)' }} />
+            <span style={{ position: 'absolute', inset: '0 auto 0 0', width: `${fillPercent}%`, overflow: 'hidden', display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
+              <Star size={24} fill="currentColor" style={{ color: '#f4c84b', flexShrink: 0 }} />
+            </span>
+          </button>
+        )
+      })}
+      <span style={{ marginLeft: 6, fontSize: '0.88rem', color: '#eef2fa', fontVariantNumeric: 'tabular-nums' }}>
+        {value != null ? `${value.toFixed(1)} / 5` : 'Sem nota'}
+      </span>
+    </div>
+  )
 }
 
 function App() {
@@ -247,7 +317,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
 
   const activeChatRef = useRef<string | null>(chatUserId)
   activeChatRef.current = chatUserId
-  const senderCacheRef = useRef<Map<string, string>>(new Map())
+  const senderCacheRef = useRef>(new Map())
 
   const navStackRef = useRef<SavedNavState[]>([])
   const ignoringPopRef = useRef(false)
@@ -258,7 +328,21 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     chatUserId: initialNav.chatUserId ?? null,
   })
 
-  const notify = useCallback((message: string) => { setToast(message); window.setTimeout(() => setToast(''), 3200) }, [])
+  const toastTimerRef = useRef<number | null>(null)
+  const notify = useCallback((message: string) => {
+    setToast(message)
+    if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast('')
+      toastTimerRef.current = null
+    }, 3200)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current)
+    }
+  }, [])
 
   const clearUnreadForSender = useCallback((senderId: string) => {
     setUnreadBySender(prev => {
@@ -1113,22 +1197,26 @@ function SurpriseMovieModal({ groupId, groupName, currentUserId, existingIds, on
 
 function GroupRatingEditor({ groupId, movieId, currentUserId, ratings, members, onSaved, notify }: { notify: (m: string) => void; groupId: string; movieId: number; currentUserId: string; ratings: GroupRating[]; members: GroupMember[]; onSaved: () => Promise<void> }) {
   const mine = ratings.find(r => r.user_id === currentUserId)
-  const [rating, setRating] = useState(mine ? String(mine.rating) : '')
+  const [rating, setRating] = useState<number | null>(mine ? Number(mine.rating) : null)
   const [review, setReview] = useState(mine?.review || '')
   const [expanded, setExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
-  useEffect(() => { setRating(mine ? String(mine.rating) : ''); setReview(mine?.review || '') }, [mine?.rating, mine?.review])
+  useEffect(() => {
+    if (expanded) return
+    setRating(mine ? Number(mine.rating) : null)
+    setReview(mine?.review || '')
+  }, [mine?.rating, mine?.review, expanded])
   async function save() {
-    if (rating === '') return
+    if (rating == null) return
     setBusy(true)
-    const { error } = await db.from('group_ratings').upsert({ group_id: groupId, tmdb_id: movieId, user_id: currentUserId, rating: Number(rating), review: review.trim() || null }, { onConflict: 'group_id,tmdb_id,user_id' })
+    const { error } = await db.from('group_ratings').upsert({ group_id: groupId, tmdb_id: movieId, user_id: currentUserId, rating, review: review.trim() || null }, { onConflict: 'group_id,tmdb_id,user_id' })
     if (error) notify(error.message)
     else { await onSaved(); setExpanded(false) }
     setBusy(false)
   }
   return <div className="group-rating-editor">
     <button className="rating-editor-toggle" onClick={() => setExpanded(!expanded)}><span>{mine ? <><Star size={11} fill="currentColor" /> Sua nota: {Number(mine.rating).toFixed(1)} / 5</> : 'Sua avaliação: pendente'}</span><span>{expanded ? 'Fechar' : mine ? 'Editar' : 'Avaliar'}</span></button>
-    {expanded && <div className="rating-editor-form"><select aria-label="Sua nota para o grupo" value={rating} onChange={e => setRating(e.target.value)}><option value="">Escolha uma nota</option>{Array.from({ length: 11 }, (_, i) => <option key={i} value={(i * .5).toFixed(1)}>{(i * .5).toFixed(1)} / 5 estrelas</option>)}</select><textarea value={review} onChange={e => setReview(e.target.value)} maxLength={2000} placeholder="Crítica para o grupo (opcional)" /><button className="primary-button" disabled={!rating || busy} onClick={() => void save()}>{busy ? 'Salvando...' : 'Salvar minha nota'}</button></div>}
+    {expanded && <div className="rating-editor-form"><StarRatingPicker value={rating} onChange={setRating} disabled={busy} ariaLabel="Sua nota para o grupo" /><textarea value={review} onChange={e => setReview(e.target.value)} maxLength={2000} placeholder="Crítica para o grupo (opcional)" /><button className="primary-button" disabled={rating == null || busy} onClick={() => void save()}>{busy ? 'Salvando...' : 'Salvar minha nota'}</button></div>}
     {ratings.length > 0 && <div className="group-peer-ratings">{ratings.map(r => <div key={r.user_id}><span>{members.find(m => m.user_id === r.user_id)?.profile?.display_name || 'Integrante'}{r.user_id === currentUserId ? ' (você)' : ''}</span><b>{Number(r.rating).toFixed(1)} ★</b>{r.review && <p>{r.review}</p>}</div>)}</div>}
   </div>
 }
@@ -1211,7 +1299,7 @@ function ProfilePage({ profile, watched, watchlist, groups, onlineUsers, onSave,
 function MovieModal({ movie, userId, watched, watchlisted, groups, friends, onlineUsers, onSendToChat, onClose, onRefresh, notify }: {
   movie: Movie; userId: string; watched: boolean; watchlisted: boolean; groups: CineGroup[]; friends: Profile[]; onlineUsers: Set<string>; onSendToChat: (friendId: string, movie: Movie) => void; onClose: () => void; onRefresh: () => Promise<void>; notify: (m: string) => void
 }) {
-  const [rating, setRating] = useState('')
+  const [rating, setRating] = useState<number | null>(null)
   const [review, setReview] = useState('')
   const [isFavorite, setIsFavorite] = useState(false)
   const [watchDate, setWatchDate] = useState(today())
@@ -1231,7 +1319,7 @@ function MovieModal({ movie, userId, watched, watchlisted, groups, friends, onli
     async function load() {
       const { data } = await db.from('watched_movies').select('*').eq('user_id', userId).eq('tmdb_id', movie.id).maybeSingle()
       if (alive) {
-        if (data) { setRating(data.personal_rating == null ? '' : String(data.personal_rating)); setReview(data.review || ''); setIsFavorite(data.is_favorite); setWatchDate(data.watched_at) }
+        if (data) { setRating(data.personal_rating == null ? null : Number(data.personal_rating)); setReview(data.review || ''); setIsFavorite(data.is_favorite); setWatchDate(data.watched_at) }
         setPersonalLoaded(true)
       }
       const groupIds = groupIdsKey ? groupIdsKey.split(',') : ['00000000-0000-0000-0000-000000000000']
@@ -1274,9 +1362,9 @@ function MovieModal({ movie, userId, watched, watchlisted, groups, friends, onli
     if (currentWatched) {
       if (!window.confirm('Remover dos assistidos? Sua nota, crítica e favorito serão apagados.')) { setBusy(false); return }
       const { error } = await db.from('watched_movies').delete().eq('user_id', userId).eq('tmdb_id', movie.id)
-      if (error) notify(error.message); else { setCurrentWatched(false); setRating(''); setReview(''); setIsFavorite(false); setWatchDate(today()); await onRefresh(); notify('Removido dos assistidos.') }
+      if (error) notify(error.message); else { setCurrentWatched(false); setRating(null); setReview(''); setIsFavorite(false); setWatchDate(today()); await onRefresh(); notify('Removido dos assistidos.') }
     } else {
-      const { error } = await db.from('watched_movies').upsert({ user_id: userId, tmdb_id: movie.id, watched_at: watchDate, personal_rating: rating === '' ? null : Number(rating), review: review || null, is_favorite: isFavorite })
+      const { error } = await db.from('watched_movies').upsert({ user_id: userId, tmdb_id: movie.id, watched_at: watchDate, personal_rating: rating, review: review || null, is_favorite: isFavorite })
       if (error) notify(error.message); else { setCurrentWatched(true); await onRefresh(); notify('Filme marcado como assistido!') }
     }
     setBusy(false)
@@ -1284,7 +1372,7 @@ function MovieModal({ movie, userId, watched, watchlisted, groups, friends, onli
   async function savePersonal() {
     if (!currentWatched) { notify('Marque o filme como assistido para salvar sua avaliação.'); return }
     setBusy(true)
-    const { error } = await db.from('watched_movies').upsert({ user_id: userId, tmdb_id: movie.id, watched_at: watchDate, personal_rating: rating === '' ? null : Number(rating), review: review.trim() || null, is_favorite: isFavorite })
+    const { error } = await db.from('watched_movies').upsert({ user_id: userId, tmdb_id: movie.id, watched_at: watchDate, personal_rating: rating, review: review.trim() || null, is_favorite: isFavorite })
     if (error) notify(error.message); else { await onRefresh(); notify('Sua avaliação pessoal foi salva.') }
     setBusy(false)
   }
@@ -1297,7 +1385,7 @@ function MovieModal({ movie, userId, watched, watchlisted, groups, friends, onli
   }
   const avgGroup = groupRatings.length ? (groupRatings.reduce((s, r) => s + Number(r.rating), 0) / groupRatings.length) * 2 : null
   return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}><div className="movie-modal"><button className="modal-close" onClick={onClose}><X size={20} /></button><div className="movie-modal-cover" style={{ backgroundImage: `linear-gradient(0deg, #09142a 0%, rgba(9,20,42,.3) 82%), url(${backdrop(movie.backdrop_path)})` }} /><div className="movie-modal-body"><div className="movie-modal-main"><div className="movie-modal-poster">{poster(movie.poster_path, 'w500') ? <img src={poster(movie.poster_path, 'w500')!} alt={`Pôster de ${movie.title}`} /> : <Film />}</div><div className="movie-modal-info"><span className="eyebrow">DETALHES DO FILME</span><h2>{movie.title}</h2>{movie.original_title && movie.original_title !== movie.title && <p className="original-title">{movie.original_title}</p>}<div className="movie-modal-meta"><span>{movie.release_date?.slice(0, 4) || 'Ano desconhecido'}</span>{movie.runtime && <span><Clock3 size={13} /> {movie.runtime} min</span>}<span><Star size={14} fill="currentColor" /> {movie.vote_average?.toFixed(1) || '—'} TMDB</span></div><p className="movie-overview">{movie.overview || 'Sinopse não disponível.'}</p><div className="movie-credits"><span><b>Direção</b>{director || 'Não informado'}</span><span><b>Elenco</b>{cast.map(person => person.name).join(', ') || 'Não informado'}</span></div>{movie.genres?.length ? <div className="genre-tags">{movie.genres.map(g => <span key={g.id}>{g.name}</span>)}</div> : null}</div></div>
-    <div className="movie-modal-columns"><div className="rating-panel"><div className="panel-heading"><div><span className="eyebrow">SEU DIÁRIO</span><h3>Sua avaliação</h3></div><span className={currentWatched ? 'status-chip done' : 'status-chip'}>{currentWatched ? 'ASSISTIDO' : 'NÃO ASSISTIDO'}</span></div><div className="watch-actions"><button className={currentWatched ? 'outline-button selected-action' : 'primary-button'} onClick={() => void toggleWatched()} disabled={busy}>{currentWatched ? <><Check size={16} /> Já assisti</> : <><Film size={16} /> Marcar assistido</>}</button><button className={currentWatchlisted ? 'outline-button selected-action' : 'outline-button'} onClick={() => void toggleWatchlist()} disabled={busy}><Bookmark size={16} /> {currentWatchlisted ? 'Na minha lista' : 'Quero assistir'}</button></div>{currentWatched && personalLoaded && <><label>Quando assistiu?<input type="date" value={watchDate} onChange={e => setWatchDate(e.target.value)} /></label><label>Sua nota <span className="muted">(0 a 5 estrelas)</span><select value={rating} onChange={e => setRating(e.target.value)}><option value="">Ainda não avaliei</option>{Array.from({ length: 11 }, (_, i) => <option key={i} value={(i * 0.5).toFixed(1)}>{(i * 0.5).toFixed(1)} / 5</option>)}</select></label><label>Crítica pessoal<textarea value={review} onChange={e => setReview(e.target.value)} maxLength={3000} placeholder="O que achou do filme?" /></label><label className="favorite-check"><input type="checkbox" checked={isFavorite} onChange={e => setIsFavorite(e.target.checked)} /><Heart size={15} fill={isFavorite ? 'currentColor' : 'none'} /> Marcar como favorito</label><button className="primary-button full-button" onClick={() => void savePersonal()} disabled={busy}>{busy ? 'Salvando...' : 'Salvar minha avaliação'}</button></>}</div>
+    <div className="movie-modal-columns"><div className="rating-panel"><div className="panel-heading"><div><span className="eyebrow">SEU DIÁRIO</span><h3>Sua avaliação</h3></div><span className={currentWatched ? 'status-chip done' : 'status-chip'}>{currentWatched ? 'ASSISTIDO' : 'NÃO ASSISTIDO'}</span></div><div className="watch-actions"><button className={currentWatched ? 'outline-button selected-action' : 'primary-button'} onClick={() => void toggleWatched()} disabled={busy}>{currentWatched ? <><Check size={16} /> Já assisti</> : <><Film size={16} /> Marcar assistido</>}</button><button className={currentWatchlisted ? 'outline-button selected-action' : 'outline-button'} onClick={() => void toggleWatchlist()} disabled={busy}><Bookmark size={16} /> {currentWatchlisted ? 'Na minha lista' : 'Quero assistir'}</button></div>{currentWatched && personalLoaded && <><label>Quando assistiu?<input type="date" value={watchDate} onChange={e => setWatchDate(e.target.value)} /></label><label>Sua nota <span className="muted">(0 a 5 estrelas)</span><StarRatingPicker value={rating} onChange={setRating} disabled={busy} ariaLabel="Sua nota pessoal" /></label><label>Crítica pessoal<textarea value={review} onChange={e => setReview(e.target.value)} maxLength={3000} placeholder="O que achou do filme?" /></label><label className="favorite-check"><input type="checkbox" checked={isFavorite} onChange={e => setIsFavorite(e.target.checked)} /><Heart size={15} fill={isFavorite ? 'currentColor' : 'none'} /> Marcar como favorito</label><button className="primary-button full-button" onClick={() => void savePersonal()} disabled={busy}>{busy ? 'Salvando...' : 'Salvar minha avaliação'}</button></>}</div>
     <div className="group-rating-panel"><span className="eyebrow">SEUS CLUBES</span><h3>Avaliações em grupo</h3><div className="group-average-box"><b>{avgGroup != null ? avgGroup.toFixed(1) : '—'}</b><span>/ 10 média dos seus grupos</span></div>{groupRatings.length ? <div className="group-rating-list">{groupRatings.map(r => <div key={`${r.group_id}-${r.user_id}`}><span>{groups.find(g => g.id === r.group_id)?.name || 'Grupo'}</span><b>{Number(r.rating).toFixed(1)} / 5</b></div>)}</div> : <p className="muted small">Ainda não há avaliações dos seus grupos para este filme.</p>}{groups.length > 0 && <div className="add-group-movie"><label>Adicionar filme a um grupo<select value={groupId} onChange={e => setGroupId(e.target.value)}><option value="">Escolha um grupo</option>{groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label><label>Adicionar como<select value={groupStatus} onChange={e => setGroupStatus(e.target.value as GroupMovie['status'])}><option value="watchlist">Quero assistir</option><option value="watched">Assistidos</option></select></label><button className="outline-button full-button" disabled={!groupId || busy} onClick={() => void addToGroup()}><Plus size={15} /> Adicionar à estante</button></div>}{friends.length > 0 && <div className="add-group-movie" style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid rgba(255,255,255,.08)' }}><label>Enviar no chat para um amigo<select value={chatFriendId} onChange={e => setChatFriendId(e.target.value)}><option value="">Escolha um amigo</option>{friends.map(f => <option key={f.id} value={f.id}>{f.display_name} (@{f.username}){onlineUsers.has(f.id) ? ' · online' : ''}</option>)}</select></label><button className="primary-button full-button" disabled={!chatFriendId || busy} onClick={() => onSendToChat(chatFriendId, movie)}><Send size={15} /> Abrir chat com filme</button></div>}</div></div></div></div></div>
 }
 
