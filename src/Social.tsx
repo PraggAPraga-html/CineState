@@ -1,18 +1,20 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
   type PointerEvent,
   type CSSProperties,
 } from 'react'
-import { ArrowLeft, Check, Film, MessageCircle, Pencil, Search, Send, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Check, CornerUpLeft, Film, MessageCircle, Pencil, Search, Send, SmilePlus, Trash2, X } from 'lucide-react'
 import { supabase } from './lib/supabase'
 import { getMovie, getMovies, getTrending, isTmdbConfigured, poster, searchMovies } from './lib/tmdb'
 import type { Movie, Profile, PersonalMovie, WatchlistMovie } from './types'
 
 const db = supabase!
+const QUICK_EMOJIS = ['❤️', '🎬', '🔥', '😂'] as const
 
 export type Friendship = {
   requester: string
@@ -29,7 +31,19 @@ export type DirectMessage = {
   movie_title?: string | null
   movie_poster_path?: string | null
   movie_release_year?: string | null
+  reply_to_id?: string | null
+  reply_to_body?: string | null
+  reply_to_sender?: string | null
+  read_at?: string | null
   edited_at?: string | null
+  created_at: string
+}
+
+export type MessageReaction = {
+  id: string
+  message_id: string
+  user_id: string
+  emoji: string
   created_at: string
 }
 
@@ -229,9 +243,13 @@ export function AvatarCropper({
 function MessageBubble({
   message,
   mine,
+  me,
+  reactions,
   isEditing,
   editDraft,
   busyAction,
+  onReply,
+  onToggleReaction,
   onStartEdit,
   onChangeEdit,
   onCancelEdit,
@@ -241,9 +259,13 @@ function MessageBubble({
 }: {
   message: DirectMessage
   mine: boolean
+  me: string
+  reactions: MessageReaction[]
   isEditing: boolean
   editDraft: string
   busyAction: boolean
+  onReply: () => void
+  onToggleReaction: (emoji: string) => void
   onStartEdit: () => void
   onChangeEdit: (value: string) => void
   onCancelEdit: () => void
@@ -252,13 +274,23 @@ function MessageBubble({
   onOpenMovie: (msg: DirectMessage) => void
 }) {
   const [hovered, setHovered] = useState(false)
+  const [emojiMenuOpen, setEmojiMenuOpen] = useState(false)
   const posterUrl = message.movie_poster_path ? poster(message.movie_poster_path, 'w185') : null
-  const showActions = mine && !isEditing && hovered
+  const showActions = !isEditing && (hovered || emojiMenuOpen)
+
+  const groupedReactions = useMemo(() => {
+    const map = new Map<string, { count: number; mine: boolean }>()
+    for (const r of reactions) {
+      const prev = map.get(r.emoji) ?? { count: 0, mine: false }
+      map.set(r.emoji, { count: prev.count + 1, mine: prev.mine || r.user_id === me })
+    }
+    return [...map.entries()]
+  }, [reactions, me])
 
   return (
     <div
       onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseLeave={() => { setHovered(false); setEmojiMenuOpen(false) }}
       style={{
         position: 'relative',
         alignSelf: mine ? 'flex-end' : 'flex-start',
@@ -274,60 +306,110 @@ function MessageBubble({
         <div
           style={{
             position: 'absolute',
-            top: -12,
+            top: -14,
             right: 8,
             display: 'inline-flex',
-            gap: 4,
-            padding: '2px 5px',
+            alignItems: 'center',
+            gap: 3,
+            padding: '2px 6px',
             borderRadius: 999,
             background: '#09142a',
             border: '1px solid rgba(244,200,75,.38)',
             boxShadow: '0 6px 18px rgba(0,0,0,.35)',
-            zIndex: 2,
+            zIndex: 3,
           }}
         >
           <button
             type="button"
-            onClick={onStartEdit}
-            disabled={busyAction}
-            title="Editar mensagem"
-            aria-label="Editar mensagem"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 26,
-              height: 26,
-              borderRadius: '50%',
-              border: 'none',
-              background: 'transparent',
-              color: '#eef2fa',
-              cursor: 'pointer',
-            }}
+            onClick={onReply}
+            title="Responder"
+            aria-label="Responder"
+            style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 26, height: 26, borderRadius: '50%', border: 'none', background: 'transparent', color: '#eef2fa', cursor: 'pointer' }}
           >
-            <Pencil size={13} />
+            <CornerUpLeft size={13} />
           </button>
           <button
             type="button"
-            onClick={onDelete}
-            disabled={busyAction}
-            title="Apagar mensagem"
-            aria-label="Apagar mensagem"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 26,
-              height: 26,
-              borderRadius: '50%',
-              border: 'none',
-              background: 'transparent',
-              color: '#fda4af',
-              cursor: 'pointer',
-            }}
+            onClick={() => setEmojiMenuOpen(v => !v)}
+            title="Reagir"
+            aria-label="Reagir"
+            style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 26, height: 26, borderRadius: '50%', border: 'none', background: 'transparent', color: '#f4c84b', cursor: 'pointer' }}
           >
-            <Trash2 size={13} />
+            <SmilePlus size={13} />
           </button>
+          {mine && (
+            <>
+              <button
+                type="button"
+                onClick={onStartEdit}
+                disabled={busyAction}
+                title="Editar mensagem"
+                aria-label="Editar mensagem"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 26, height: 26, borderRadius: '50%', border: 'none', background: 'transparent', color: '#eef2fa', cursor: 'pointer' }}
+              >
+                <Pencil size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={onDelete}
+                disabled={busyAction}
+                title="Apagar mensagem"
+                aria-label="Apagar mensagem"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 26, height: 26, borderRadius: '50%', border: 'none', background: 'transparent', color: '#fda4af', cursor: 'pointer' }}
+              >
+                <Trash2 size={13} />
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {emojiMenuOpen && (
+        <div
+          style={{
+            position: 'absolute',
+            top: -48,
+            right: 12,
+            display: 'inline-flex',
+            gap: 4,
+            padding: '4px 8px',
+            borderRadius: 999,
+            background: '#09142a',
+            border: '1px solid rgba(244,200,75,.45)',
+            boxShadow: '0 8px 20px rgba(0,0,0,.4)',
+            zIndex: 4,
+          }}
+        >
+          {QUICK_EMOJIS.map(emoji => (
+            <button
+              key={emoji}
+              type="button"
+              onClick={() => {
+                onToggleReaction(emoji)
+                setEmojiMenuOpen(false)
+              }}
+              style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '1rem', lineHeight: 1, padding: 2 }}
+            >
+              {emoji}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {message.reply_to_body && (
+        <div
+          style={{
+            padding: '6px 10px',
+            borderRadius: 8,
+            borderLeft: '3px solid #f4c84b',
+            background: 'rgba(5,13,29,.45)',
+            fontSize: '0.8rem',
+          }}
+        >
+          <strong style={{ display: 'block', color: '#f4c84b' }}>{message.reply_to_sender || 'Mensagem'}</strong>
+          <span className="muted" style={{ display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 260 }}>
+            {message.reply_to_body}
+          </span>
         </div>
       )}
 
@@ -339,33 +421,13 @@ function MessageBubble({
             maxLength={2000}
             rows={2}
             autoFocus
-            style={{
-              width: '100%',
-              padding: 8,
-              borderRadius: 8,
-              background: '#050d1d',
-              color: '#eef2fa',
-              border: '1px solid rgba(244,200,75,.45)',
-              resize: 'vertical',
-            }}
+            style={{ width: '100%', padding: 8, borderRadius: 8, background: '#050d1d', color: '#eef2fa', border: '1px solid rgba(244,200,75,.45)', resize: 'vertical' }}
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-            <button
-              type="button"
-              className="outline-button"
-              onClick={onCancelEdit}
-              disabled={busyAction}
-              style={{ padding: '4px 10px', fontSize: '0.8rem' }}
-            >
+            <button type="button" className="outline-button" onClick={onCancelEdit} disabled={busyAction} style={{ padding: '4px 10px', fontSize: '0.8rem' }}>
               <X size={13} /> Cancelar
             </button>
-            <button
-              type="button"
-              className="primary-button"
-              onClick={onSaveEdit}
-              disabled={busyAction || !editDraft.trim()}
-              style={{ padding: '4px 10px', fontSize: '0.8rem' }}
-            >
+            <button type="button" className="primary-button" onClick={onSaveEdit} disabled={busyAction || !editDraft.trim()} style={{ padding: '4px 10px', fontSize: '0.8rem' }}>
               <Check size={13} /> Salvar
             </button>
           </div>
@@ -405,14 +467,34 @@ function MessageBubble({
         </button>
       )}
 
-      <div
-        className="muted"
-        style={{
-          fontSize: '0.72rem',
-          textAlign: mine ? 'right' : 'left',
-          opacity: 0.85,
-        }}
-      >
+      {groupedReactions.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+          {groupedReactions.map(([emoji, info]) => (
+            <button
+              key={emoji}
+              type="button"
+              onClick={() => onToggleReaction(emoji)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '2px 7px',
+                borderRadius: 999,
+                fontSize: '0.76rem',
+                cursor: 'pointer',
+                color: '#eef2fa',
+                background: info.mine ? 'rgba(244,200,75,.28)' : 'rgba(5,13,29,.55)',
+                border: info.mine ? '1px solid rgba(244,200,75,.65)' : '1px solid rgba(255,255,255,.14)',
+              }}
+            >
+              <span>{emoji}</span>
+              <b>{info.count}</b>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="muted" style={{ fontSize: '0.72rem', textAlign: mine ? 'right' : 'left', opacity: 0.85 }}>
         {formatMessageTime(message.created_at)}
         {message.edited_at ? ' · editada' : ''}
       </div>
@@ -424,6 +506,9 @@ export function FullScreenChatPage({
   me,
   otherId,
   onlineUsers,
+  initialAttachment = null,
+  onClearInitialAttachment,
+  onReadMessages,
   onBack,
   onOpenMovie,
   notify,
@@ -431,15 +516,21 @@ export function FullScreenChatPage({
   me: string
   otherId: string
   onlineUsers: Set<string>
+  initialAttachment?: Movie | null
+  onClearInitialAttachment?: () => void
+  onReadMessages?: (senderId: string) => void
   onBack: () => void
   onOpenMovie: (movie: Movie) => void
   notify: (m: string) => void
 }) {
   const [otherProfile, setOtherProfile] = useState<ProfileWithPresence | null>(null)
   const [messages, setMessages] = useState<DirectMessage[]>([])
+  const [reactionsByMsg, setReactionsByMsg] = useState<Record<string, MessageReaction[]>>({})
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
-  const [attachedMovie, setAttachedMovie] = useState<Movie | null>(null)
+  const [attachedMovie, setAttachedMovie] = useState<Movie | null>(initialAttachment)
+  const [replyTarget, setReplyTarget] = useState<DirectMessage | null>(null)
+  const [otherTyping, setOtherTyping] = useState(false)
 
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
@@ -451,7 +542,16 @@ export function FullScreenChatPage({
   const [movieLoading, setMovieLoading] = useState(false)
 
   const bottomRef = useRef<HTMLDivElement | null>(null)
+  const typingTimerRef = useRef<number | null>(null)
+  const channelRef = useRef<ReturnType<typeof db.channel> | null>(null)
   const isOnline = onlineUsers.has(otherId)
+
+  useEffect(() => {
+    if (initialAttachment) {
+      setAttachedMovie(initialAttachment)
+      onClearInitialAttachment?.()
+    }
+  }, [initialAttachment, onClearInitialAttachment])
 
   useEffect(() => {
     let alive = true
@@ -474,6 +574,16 @@ export function FullScreenChatPage({
     }
   }, [otherId])
 
+  const markIncomingAsRead = useCallback(async () => {
+    await db
+      .from('direct_messages')
+      .update({ read_at: new Date().toISOString() })
+      .eq('recipient_id', me)
+      .eq('sender_id', otherId)
+      .is('read_at', null)
+    onReadMessages?.(otherId)
+  }, [me, otherId, onReadMessages])
+
   useEffect(() => {
     if (!me || !otherId || me === otherId) return
     let alive = true
@@ -491,7 +601,20 @@ export function FullScreenChatPage({
         notify('Não foi possível carregar o chat. Confira a tabela direct_messages.')
         return
       }
-      setMessages((data ?? []) as DirectMessage[])
+      const list = (data ?? []) as DirectMessage[]
+      setMessages(list)
+      void markIncomingAsRead()
+
+      const ids = list.map(m => m.id)
+      if (ids.length) {
+        const { data: rx } = await db.from('message_reactions').select('*').in('message_id', ids)
+        if (!alive) return
+        const grouped: Record<string, MessageReaction[]> = {}
+        for (const r of (rx ?? []) as MessageReaction[]) {
+          grouped[r.message_id] = [...(grouped[r.message_id] ?? []), r]
+        }
+        setReactionsByMsg(grouped)
+      }
     }
 
     void loadMessages()
@@ -499,47 +622,60 @@ export function FullScreenChatPage({
     const channelName = `dm:${[me, otherId].sort().join(':')}`
     const channel = db
       .channel(channelName)
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'direct_messages' },
-        payload => {
-          const msg = payload.new as DirectMessage
-          const isPair =
-            (msg.sender_id === me && msg.recipient_id === otherId) ||
-            (msg.sender_id === otherId && msg.recipient_id === me)
-          if (!isPair) return
-          setMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]))
+      .on('broadcast', { event: 'typing' }, payload => {
+        const p = payload.payload as { userId?: string; typing?: boolean } | undefined
+        if (p?.userId === otherId) setOtherTyping(Boolean(p.typing))
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'direct_messages' }, payload => {
+        const msg = payload.new as DirectMessage
+        const isPair = (msg.sender_id === me && msg.recipient_id === otherId) || (msg.sender_id === otherId && msg.recipient_id === me)
+        if (!isPair) return
+        setMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]))
+        if (msg.sender_id === otherId) void markIncomingAsRead()
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'direct_messages' }, payload => {
+        const msg = payload.new as DirectMessage
+        const isPair = (msg.sender_id === me && msg.recipient_id === otherId) || (msg.sender_id === otherId && msg.recipient_id === me)
+        if (!isPair) return
+        setMessages(prev => prev.map(m => (m.id === msg.id ? { ...m, ...msg } : m)))
+      })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'direct_messages' }, payload => {
+        const oldRow = payload.old as { id?: string } | undefined
+        if (!oldRow?.id) return
+        setMessages(prev => prev.filter(m => m.id !== oldRow.id))
+        setEditingId(curr => (curr === oldRow.id ? null : curr))
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'message_reactions' }, payload => {
+        if (payload.eventType === 'DELETE') {
+          const oldRx = payload.old as { id?: string; message_id?: string } | undefined
+          if (!oldRx?.id) return
+          setReactionsByMsg(prev => {
+            const next = { ...prev }
+            for (const key of Object.keys(next)) {
+              next[key] = next[key].filter(item => item.id !== oldRx.id)
+            }
+            return next
+          })
+          return
         }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'direct_messages' },
-        payload => {
-          const msg = payload.new as DirectMessage
-          const isPair =
-            (msg.sender_id === me && msg.recipient_id === otherId) ||
-            (msg.sender_id === otherId && msg.recipient_id === me)
-          if (!isPair) return
-          setMessages(prev => prev.map(m => (m.id === msg.id ? { ...m, ...msg } : m)))
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'DELETE', schema: 'public', table: 'direct_messages' },
-        payload => {
-          const oldRow = payload.old as { id?: string } | undefined
-          if (!oldRow?.id) return
-          setMessages(prev => prev.filter(m => m.id !== oldRow.id))
-          setEditingId(curr => (curr === oldRow.id ? null : curr))
-        }
-      )
+        const rx = payload.new as MessageReaction
+        setReactionsByMsg(prev => {
+          const current = prev[rx.message_id] ?? []
+          if (current.some(item => item.id === rx.id)) return prev
+          return { ...prev, [rx.message_id]: [...current, rx] }
+        })
+      })
       .subscribe()
+
+    channelRef.current = channel
 
     return () => {
       alive = false
+      channelRef.current = null
+      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current)
       void db.removeChannel(channel)
     }
-  }, [me, otherId, notify])
+  }, [me, otherId, notify, markIncomingAsRead])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -556,6 +692,17 @@ export function FullScreenChatPage({
       .finally(() => { if (alive) setMovieLoading(false) })
     return () => { alive = false }
   }, [pickerOpen, movieQuery])
+
+  function emitTyping(val: string) {
+    setText(val)
+    const ch = channelRef.current
+    if (!ch) return
+    void ch.send({ type: 'broadcast', event: 'typing', payload: { userId: me, typing: true } })
+    if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current)
+    typingTimerRef.current = window.setTimeout(() => {
+      void ch.send({ type: 'broadcast', event: 'typing', payload: { userId: me, typing: false } })
+    }, 1500)
+  }
 
   async function openMovieFromMessage(msg: DirectMessage) {
     if (!msg.movie_id) return
@@ -587,14 +734,12 @@ export function FullScreenChatPage({
       movie_title: attachedMovie?.title ?? null,
       movie_poster_path: attachedMovie?.poster_path ?? null,
       movie_release_year: attachedMovie?.release_date?.slice(0, 4) ?? null,
+      reply_to_id: replyTarget?.id ?? null,
+      reply_to_body: replyTarget?.body ?? replyTarget?.movie_title ?? null,
+      reply_to_sender: replyTarget ? (replyTarget.sender_id === me ? 'Você' : (otherProfile?.display_name || otherProfile?.username || 'Amigo')) : null,
     }
 
-    const { data, error } = await db
-      .from('direct_messages')
-      .insert(payload)
-      .select()
-      .single()
-
+    const { data, error } = await db.from('direct_messages').insert(payload).select().single()
     if (error) {
       notify(error.message)
     } else if (data) {
@@ -602,8 +747,39 @@ export function FullScreenChatPage({
       setMessages(prev => (prev.some(m => m.id === created.id) ? prev : [...prev, created]))
       setText('')
       setAttachedMovie(null)
+      setReplyTarget(null)
+      if (channelRef.current) void channelRef.current.send({ type: 'broadcast', event: 'typing', payload: { userId: me, typing: false } })
     }
     setSending(false)
+  }
+
+  async function toggleReaction(messageId: string, emoji: string) {
+    const existing = (reactionsByMsg[messageId] ?? []).find(r => r.user_id === me && r.emoji === emoji)
+    if (existing) {
+      setReactionsByMsg(prev => ({
+        ...prev,
+        [messageId]: (prev[messageId] ?? []).filter(r => r.id !== existing.id),
+      }))
+      const { error } = await db.from('message_reactions').delete().eq('id', existing.id).eq('user_id', me)
+      if (error) notify(error.message)
+      return
+    }
+    const { data, error } = await db
+      .from('message_reactions')
+      .insert({ message_id: messageId, user_id: me, emoji })
+      .select()
+      .single()
+    if (error) {
+      notify(error.message)
+      return
+    }
+    if (data) {
+      const created = data as MessageReaction
+      setReactionsByMsg(prev => ({
+        ...prev,
+        [messageId]: [...(prev[messageId] ?? []), created],
+      }))
+    }
   }
 
   function startEditMessage(msg: DirectMessage) {
@@ -649,12 +825,7 @@ export function FullScreenChatPage({
     if (!window.confirm('Apagar esta mensagem?')) return
     setBusyMessageId(msgId)
 
-    const { error } = await db
-      .from('direct_messages')
-      .delete()
-      .eq('id', msgId)
-      .eq('sender_id', me)
-
+    const { error } = await db.from('direct_messages').delete().eq('id', msgId).eq('sender_id', me)
     setBusyMessageId(null)
     if (error) {
       notify(error.message)
@@ -669,18 +840,7 @@ export function FullScreenChatPage({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 155px)', minHeight: 460, gap: 12 }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          padding: '12px 16px',
-          borderRadius: 14,
-          background: 'var(--panel)',
-          border: '1px solid var(--border)',
-        }}
-      >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 16px', borderRadius: 14, background: 'var(--panel)', border: '1px solid var(--border)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <button type="button" className="outline-button" onClick={onBack}>
             <ArrowLeft size={16} /> Voltar
@@ -689,26 +849,13 @@ export function FullScreenChatPage({
           <div>
             <strong style={{ display: 'block' }}>{otherName}</strong>
             <span className="muted" style={{ fontSize: '0.84rem' }}>
-              {otherProfile?.username ? `@${otherProfile.username} · ` : ''}
-              {formatLastSeen(otherProfile?.last_seen_at, isOnline)}
+              {otherTyping ? 'digitando...' : `${otherProfile?.username ? `@${otherProfile.username} · ` : ''}${formatLastSeen(otherProfile?.last_seen_at, isOnline)}`}
             </span>
           </div>
         </div>
       </div>
 
-      <div
-        style={{
-          flex: 1,
-          overflowY: 'auto',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 12,
-          padding: 16,
-          borderRadius: 14,
-          background: 'var(--panel)',
-          border: '1px solid var(--border)',
-        }}
-      >
+      <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12, padding: 16, borderRadius: 14, background: 'var(--panel)', border: '1px solid var(--border)' }}>
         {messages.length === 0 ? (
           <p className="muted">Nenhuma mensagem ainda. Mande o primeiro oi ou anexe um filme.</p>
         ) : (
@@ -717,9 +864,13 @@ export function FullScreenChatPage({
               key={m.id}
               message={m}
               mine={m.sender_id === me}
+              me={me}
+              reactions={reactionsByMsg[m.id] ?? []}
               isEditing={editingId === m.id}
               editDraft={editDraft}
               busyAction={busyMessageId === m.id}
+              onReply={() => setReplyTarget(m)}
+              onToggleReaction={emoji => void toggleReaction(m.id, emoji)}
               onStartEdit={() => startEditMessage(m)}
               onChangeEdit={setEditDraft}
               onCancelEdit={cancelEditMessage}
@@ -732,19 +883,24 @@ export function FullScreenChatPage({
         <div ref={bottomRef} />
       </div>
 
+      {replyTarget && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 12px', borderRadius: 12, background: 'rgba(255,255,255,.06)', borderLeft: '3px solid #f4c84b' }}>
+          <div style={{ minWidth: 0 }}>
+            <strong style={{ display: 'block', fontSize: '0.82rem', color: '#f4c84b' }}>
+              Respondendo a {replyTarget.sender_id === me ? 'você' : otherName}
+            </strong>
+            <span className="muted" style={{ fontSize: '0.84rem', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {replyTarget.body || replyTarget.movie_title || 'Filme'}
+            </span>
+          </div>
+          <button type="button" className="icon-button tiny" onClick={() => setReplyTarget(null)} aria-label="Cancelar resposta">
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
       {attachedMovie && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            padding: '8px 12px',
-            borderRadius: 12,
-            background: 'rgba(244,200,75,.12)',
-            border: '1px solid rgba(244,200,75,.35)',
-          }}
-        >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 12px', borderRadius: 12, background: 'rgba(244,200,75,.12)', border: '1px solid rgba(244,200,75,.35)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Film size={16} />
             <span>Filme anexado: <strong>{attachedMovie.title}</strong></span>
@@ -756,21 +912,10 @@ export function FullScreenChatPage({
       )}
 
       <form onSubmit={e => void send(e)} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-        <button
-          type="button"
-          className="outline-button"
-          onClick={() => setPickerOpen(v => !v)}
-          title="Anexar filme"
-        >
+        <button type="button" className="outline-button" onClick={() => setPickerOpen(v => !v)} title="Anexar filme">
           <Film size={16} /> Filme
         </button>
-        <input
-          value={text}
-          onChange={e => setText(e.target.value)}
-          maxLength={2000}
-          placeholder={`Escreva para ${otherName}...`}
-          style={{ flex: 1, minWidth: 160 }}
-        />
+        <input value={text} onChange={e => emitTyping(e.target.value)} maxLength={2000} placeholder={`Escreva para ${otherName}...`} style={{ flex: 1, minWidth: 160 }} />
         <button type="submit" className="primary-button" disabled={sending || (!text.trim() && !attachedMovie)}>
           <Send size={15} /> {sending ? 'Enviando...' : 'Enviar'}
         </button>
@@ -787,37 +932,14 @@ export function FullScreenChatPage({
               </div>
               <div className="search-input-wrap">
                 <Search size={18} />
-                <input
-                  value={movieQuery}
-                  onChange={e => setMovieQuery(e.target.value)}
-                  placeholder="Buscar filme para enviar..."
-                />
+                <input value={movieQuery} onChange={e => setMovieQuery(e.target.value)} placeholder="Buscar filme para enviar..." />
               </div>
               {movieLoading ? (
                 <p className="muted">Carregando filmes...</p>
               ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10, maxHeight: 360, overflowY: 'auto' }}>
                   {movieResults.map(m => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        setAttachedMovie(m)
-                        setPickerOpen(false)
-                      }}
-                      style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 6,
-                        padding: 8,
-                        borderRadius: 10,
-                        border: '1px solid var(--border)',
-                        background: 'var(--panel)',
-                        color: 'inherit',
-                        textAlign: 'left',
-                        cursor: 'pointer',
-                      }}
-                    >
+                    <button key={m.id} type="button" onClick={() => { setAttachedMovie(m); setPickerOpen(false) }} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8, borderRadius: 10, border: '1px solid var(--border)', background: 'var(--panel)', color: 'inherit', textAlign: 'left', cursor: 'pointer' }}>
                       {poster(m.poster_path, 'w185') ? (
                         <img src={poster(m.poster_path, 'w185')!} alt={m.title} style={{ width: '100%', aspectRatio: '2/3', objectFit: 'cover', borderRadius: 6 }} />
                       ) : (
@@ -841,6 +963,7 @@ export function SocialPage({
   userId,
   me,
   onlineUsers,
+  unreadBySender = {},
   onOpen,
   onOpenChat,
   onBack,
@@ -851,6 +974,7 @@ export function SocialPage({
   userId: string
   me: string
   onlineUsers: Set<string>
+  unreadBySender?: Record<string, number>
   onOpen: (id: string) => void
   onOpenChat: (id: string) => void
   onBack: () => void
@@ -860,6 +984,8 @@ export function SocialPage({
 }) {
   const [links, setLinks] = useState<Friendship[]>([])
   const [people, setPeople] = useState<ProfileWithPresence[]>([])
+  const [recentByUser, setRecentByUser] = useState<Record<string, DirectMessage>>({})
+  const [friendFilter, setFriendFilter] = useState('')
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<ProfileWithPresence[] | null>(null)
 
@@ -871,15 +997,33 @@ export function SocialPage({
   const [profileTab, setProfileTab] = useState<ProfileTab>('watched')
 
   const load = useCallback(async () => {
-    const { data, error } = await db.from('friendships').select('*')
-    if (error) {
+    const [friendRes, dmRes] = await Promise.all([
+      db.from('friendships').select('*'),
+      db
+        .from('direct_messages')
+        .select('*')
+        .or(`sender_id.eq.${me},recipient_id.eq.${me}`)
+        .order('created_at', { ascending: false })
+        .limit(120),
+    ])
+    if (friendRes.error) {
       notify('Não foi possível carregar amizades. O SQL social.sql foi executado?')
       return
     }
-    const list = (data ?? []) as Friendship[]
+    const list = (friendRes.data ?? []) as Friendship[]
     setLinks(list)
 
-    const ids = [...new Set(list.map(f => (f.requester === me ? f.addressee : f.requester)))]
+    const map: Record<string, DirectMessage> = {}
+    for (const msg of (dmRes.data ?? []) as DirectMessage[]) {
+      const other = msg.sender_id === me ? msg.recipient_id : msg.sender_id
+      if (!map[other]) map[other] = msg
+    }
+    setRecentByUser(map)
+
+    const ids = [...new Set([
+      ...list.map(f => (f.requester === me ? f.addressee : f.requester)),
+      ...Object.keys(map),
+    ])]
     const res = ids.length ? await db.from('profiles').select('*').in('id', ids) : { data: [] }
     setPeople((res.data ?? []) as ProfileWithPresence[])
   }, [me, notify])
@@ -890,6 +1034,7 @@ export function SocialPage({
     const channel = db
       .channel(`realtime:social:${me}:${userId || 'list'}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships' }, () => { void load() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'direct_messages' }, () => { void load() })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'profiles' }, payload => {
         const updated = payload.new as ProfileWithPresence
         setPeople(prev => prev.map(p => (p.id === updated.id ? { ...p, ...updated } : p)))
@@ -975,36 +1120,21 @@ export function SocialPage({
   function actions(id: string) {
     if (id === me) return null
     const link = links.find(f => f.requester === id || f.addressee === id)
+    const unread = unreadBySender[id] ?? 0
     const chatBtn = (
       <button type="button" className="outline-button" onClick={() => onOpenChat(id)}>
         <MessageCircle size={15} /> Chat
+        {unread > 0 && (
+          <span style={{ marginLeft: 4, padding: '1px 6px', borderRadius: 999, fontSize: '0.75rem', fontWeight: 700, background: '#f4c84b', color: '#09142a' }}>
+            {unread}
+          </span>
+        )}
       </button>
     )
 
-    if (!link) {
-      return (
-        <div style={row}>
-          {chatBtn}
-          <button className="primary-button" onClick={() => void act('add', id)}>Adicionar amigo</button>
-        </div>
-      )
-    }
-    if (link.status === 'accepted') {
-      return (
-        <div style={row}>
-          {chatBtn}
-          <button className="outline-button" onClick={() => void act('remove', id)}>Desfazer amizade</button>
-        </div>
-      )
-    }
-    if (link.requester === me) {
-      return (
-        <div style={row}>
-          {chatBtn}
-          <button className="outline-button" onClick={() => void act('remove', id)}>Cancelar solicitação</button>
-        </div>
-      )
-    }
+    if (!link) return <div style={row}>{chatBtn}<button className="primary-button" onClick={() => void act('add', id)}>Adicionar amigo</button></div>
+    if (link.status === 'accepted') return <div style={row}>{chatBtn}<button className="outline-button" onClick={() => void act('remove', id)}>Desfazer amizade</button></div>
+    if (link.requester === me) return <div style={row}>{chatBtn}<button className="outline-button" onClick={() => void act('remove', id)}>Cancelar solicitação</button></div>
     return (
       <div style={row}>
         {chatBtn}
@@ -1018,24 +1148,43 @@ export function SocialPage({
     <section className="section-block">
       <div className="section-heading"><h2>{title}</h2></div>
       {items.length
-        ? items.map(p => (
-          <div key={p.id} style={{ ...row, justifyContent: 'space-between', marginBottom: 10 }}>
-            <button className="member-pill" style={{ color: 'inherit', textAlign: 'left' }} onClick={() => onOpen(p.id)}>
-              <AvatarWithPresence profile={p} size="sm" online={onlineUsers.has(p.id)} />
-              <div>
-                <b>{p.display_name}</b>
-                <span>@{p.username} · {formatLastSeen(p.last_seen_at, onlineUsers.has(p.id))}</span>
-              </div>
-            </button>
-            {actions(p.id)}
-          </div>
-        ))
+        ? items.map(p => {
+          const lastMsg = recentByUser[p.id]
+          const unread = unreadBySender[p.id] ?? 0
+          return (
+            <div key={p.id} style={{ ...row, justifyContent: 'space-between', marginBottom: 10 }}>
+              <button className="member-pill" style={{ color: 'inherit', textAlign: 'left' }} onClick={() => onOpen(p.id)}>
+                <AvatarWithPresence profile={p} size="sm" online={onlineUsers.has(p.id)} />
+                <div>
+                  <b>{p.display_name}{unread > 0 ? ` · ${unread} nova(s)` : ''}</b>
+                  <span>
+                    @{p.username} · {formatLastSeen(p.last_seen_at, onlineUsers.has(p.id))}
+                    {lastMsg ? ` · "${(lastMsg.body || lastMsg.movie_title || 'Filme').slice(0, 36)}"` : ''}
+                  </span>
+                </div>
+              </button>
+              {actions(p.id)}
+            </div>
+          )
+        })
         : <p className="muted">{empty}</p>}
     </section>
   )
 
-  const byStatus = (test: (f: Friendship) => boolean) =>
-    people.filter(p => links.some(f => (f.requester === p.id || f.addressee === p.id) && test(f)))
+  const byStatus = (test: (f: Friendship) => boolean) => {
+    const term = friendFilter.trim().toLowerCase().replace(/^@/, '')
+    return people
+      .filter(p => links.some(f => (f.requester === p.id || f.addressee === p.id) && test(f)))
+      .filter(p => !term || p.display_name.toLowerCase().includes(term) || p.username.toLowerCase().includes(term))
+  }
+
+  const recentConversations = useMemo(() => {
+    return Object.entries(recentByUser)
+      .sort((a, b) => new Date(b[1].created_at).getTime() - new Date(a[1].created_at).getTime())
+      .slice(0, 6)
+      .map(([id, msg]) => ({ profile: people.find(p => p.id === id), msg }))
+      .filter((item): item is { profile: ProfileWithPresence; msg: DirectMessage } => Boolean(item.profile))
+  }, [recentByUser, people])
 
   const movieById = (id: number): Movie =>
     movies.find(m => m.id === id) ?? { id, title: `Filme #${id}`, poster_path: null, backdrop_path: null }
@@ -1145,10 +1294,49 @@ export function SocialPage({
       <form className="search-panel" onSubmit={e => void search(e)}>
         <div className="search-input-wrap">
           <Search size={18} />
-          <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Buscar por @username..." />
+          <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Buscar pessoas por @username..." />
           <button className="search-submit">Buscar</button>
         </div>
       </form>
+
+      {recentConversations.length > 0 && (
+        <section className="section-block">
+          <div className="section-heading"><h2>Conversas recentes</h2></div>
+          <div style={{ display: 'flex', gap: 10, overflowX: 'auto', paddingBottom: 4 }}>
+            {recentConversations.map(({ profile: p, msg }) => {
+              const unread = unreadBySender[p.id] ?? 0
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="outline-button"
+                  onClick={() => onOpenChat(p.id)}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexShrink: 0 }}
+                >
+                  <AvatarWithPresence profile={p} size="sm" online={onlineUsers.has(p.id)} />
+                  <div style={{ textAlign: 'left' }}>
+                    <strong style={{ display: 'block', fontSize: '0.88rem' }}>{p.display_name}</strong>
+                    <span className="muted" style={{ fontSize: '0.76rem' }}>
+                      {(msg.body || msg.movie_title || 'Filme').slice(0, 26)}
+                    </span>
+                  </div>
+                  {unread > 0 && (
+                    <span style={{ padding: '1px 6px', borderRadius: 999, fontSize: '0.74rem', fontWeight: 700, background: '#f4c84b', color: '#09142a' }}>
+                      {unread}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </section>
+      )}
+
+      <div className="search-input-wrap" style={{ maxWidth: 420 }}>
+        <Search size={16} />
+        <input value={friendFilter} onChange={e => setFriendFilter(e.target.value)} placeholder="Filtrar amigos e pedidos..." />
+      </div>
+
       {results && list('Resultados', results, 'Ninguém encontrado.')}
       {list('Pedidos recebidos', byStatus(f => f.status === 'pending' && f.addressee === me), 'Nenhum pedido.')}
       {list('Amigos', byStatus(f => f.status === 'accepted'), 'Nenhum amigo ainda.')}
