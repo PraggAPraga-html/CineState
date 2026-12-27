@@ -507,8 +507,8 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   const totalUnread = useMemo(() => Object.values(unreadBySender).reduce((acc, n) => acc + n, 0), [unreadBySender])
   const activeChatRef = useRef<string | null>(chatUserId)
   activeChatRef.current = chatUserId
-  const senderCacheRef = useRef<Map<string, string>>(new Map())
-  const readInFlightRef = useRef<Map<string, Promise<void>>>(new Map())
+  const senderCacheRef = useRef>(new Map())
+  const readInFlightRef = useRef>>(new Map())
   const notifiedMsgIdsRef = useRef<Set<string>>(new Set())
   const navStackRef = useRef<SavedNavState[]>([])
   const ignoringPopRef = useRef(false)
@@ -560,7 +560,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
 
       const task = (async () => {
         const readAt = new Date().toISOString()
-        const { data, error } = await db
+        const { error } = await db
           .from('direct_messages')
           .update({ read_at: readAt })
           .eq('recipient_id', session.user.id)
@@ -568,7 +568,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           .is('read_at', null)
           .select('id')
 
-        if (error || !data) {
+        if (error) {
           void refreshUnread()
         }
       })().finally(() => {
@@ -683,7 +683,6 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           ...prev,
           [msg.sender_id]: (prev[msg.sender_id] ?? 0) + 1,
         }))
-        void refreshUnread()
         if (msg.id && notifiedMsgIdsRef.current.has(msg.id)) return
         if (msg.id) {
           notifiedMsgIdsRef.current.add(msg.id)
@@ -706,8 +705,11 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           notify(`${senderName}: ${preview}`)
         }
       })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${userId}` }, () => {
-        void refreshUnread()
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${userId}` }, payload => {
+        const msg = payload.new as Partial<DirectMessage> | undefined
+        if (msg?.sender_id && msg.read_at) {
+          clearUnreadForSender(msg.sender_id)
+        }
       })
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${userId}` }, () => {
         void refreshUnread()
@@ -717,7 +719,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     return () => {
       void db.removeChannel(channel)
     }
-  }, [session.user.id, notify, refreshUnread, markMessagesAsRead])
+  }, [session.user.id, notify, refreshUnread, clearUnreadForSender, markMessagesAsRead])
 
   useEffect(() => {
     if (document.visibilityState !== 'visible' || !document.hasFocus()) return
@@ -980,6 +982,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
               onBack={() => setSocial(social && !activeGroup ? '' : null)}
               onOpenMovie={openMovie}
               onChange={() => { void checkRequests(); void refreshFriends() }}
+              onReadMessages={markMessagesAsRead}
               notify={notify}
             />
           ) : activeGroup ? (
