@@ -204,6 +204,21 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   useEffect(() => { void checkRequests() }, [checkRequests, tab, social])
 
   useEffect(() => {
+    const channel = db
+      .channel(`realtime:dashboard:${session.user.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'watched_movies', filter: `user_id=eq.${session.user.id}` }, () => { void refreshPersonal() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'watchlist_movies', filter: `user_id=eq.${session.user.id}` }, () => { void refreshPersonal() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_members', filter: `user_id=eq.${session.user.id}` }, () => { void refreshPersonal() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cine_groups' }, () => { void refreshPersonal() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships', filter: `addressee=eq.${session.user.id}` }, () => { void checkRequests() })
+      .subscribe()
+
+    return () => {
+      void db.removeChannel(channel)
+    }
+  }, [session.user.id, refreshPersonal, checkRequests])
+
+  useEffect(() => {
     writeSavedNav({ tab, activeGroupId: activeGroup?.id ?? null, social })
     const current: SavedNavState = { tab, activeGroupId: activeGroup?.id ?? null, social }
     const prev = prevNavRef.current
@@ -475,6 +490,20 @@ function GroupPage({ group, currentUserId, onBack, onLeft, onOpenMovie, onOpenPr
     setBusy(false)
   }, [group.id])
   useEffect(() => { void load() }, [load])
+
+  useEffect(() => {
+    const channel = db
+      .channel(`realtime:group:${group.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_movies', filter: `group_id=eq.${group.id}` }, () => { void load() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_ratings', filter: `group_id=eq.${group.id}` }, () => { void load() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_members', filter: `group_id=eq.${group.id}` }, () => { void load() })
+      .subscribe()
+
+    return () => {
+      void db.removeChannel(channel)
+    }
+  }, [group.id, load])
+
   const filteredMovies = groupMovies.filter(m => filter === 'all' || m.status === filter)
   const overallAvg = ratings.length ? (ratings.reduce((sum, r) => sum + Number(r.rating), 0) / ratings.length * 2) : null
   const totalMembers = members.length
@@ -522,7 +551,6 @@ function GroupPage({ group, currentUserId, onBack, onLeft, onOpenMovie, onOpenPr
     <button className="outline-button" onClick={() => void leaveOrDelete()}><LogOut size={15} /> {isOwner ? 'Excluir grupo' : 'Sair do grupo'}</button>
   </div>
 }
-
 
 function GroupRatingEditor({ groupId, movieId, currentUserId, ratings, members, onSaved, notify }: { notify: (m: string) => void; groupId: string; movieId: number; currentUserId: string; ratings: GroupRating[]; members: GroupMember[]; onSaved: () => Promise<void> }) {
   const mine = ratings.find(r => r.user_id === currentUserId)
@@ -649,6 +677,27 @@ function MovieModal({ movie, userId, watched, watchlisted, groups, onClose, onRe
     void load()
     return () => { alive = false }
   }, [movie.id, userId, groups])
+
+  useEffect(() => {
+    if (!groups.length) return
+    const groupIds = groups.map(g => g.id)
+    const channel = db
+      .channel(`realtime:movie-ratings:${movie.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_ratings', filter: `tmdb_id=eq.${movie.id}` }, () => {
+        void db
+          .from('group_ratings')
+          .select('*')
+          .eq('tmdb_id', movie.id)
+          .in('group_id', groupIds)
+          .then(({ data }) => setGroupRatings((data ?? []) as GroupRating[]))
+      })
+      .subscribe()
+
+    return () => {
+      void db.removeChannel(channel)
+    }
+  }, [movie.id, groups])
+
   async function toggleWatchlist() {
     setBusy(true)
     const result = currentWatchlisted ? await db.from('watchlist_movies').delete().eq('user_id', userId).eq('tmdb_id', movie.id) : await db.from('watchlist_movies').insert({ user_id: userId, tmdb_id: movie.id })
