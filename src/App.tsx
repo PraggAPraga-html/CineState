@@ -652,19 +652,20 @@ function ListsPage({ watched, watchlist, onOpenMovie }: { watched: PersonalMovie
   const [movies, setMovies] = useState<Movie[]>([])
   const [busy, setBusy] = useState(false)
   const rows = mode === 'watchlist' ? watchlist : watched
+  const idsKey = useMemo(() => rows.map(r => r.tmdb_id).join(','), [rows])
   useEffect(() => {
     let alive = true
     async function load() {
       setBusy(true)
-      if (!isTmdbConfigured || rows.length === 0) { setMovies([]); setBusy(false); return }
-      const results = await getMovies(rows.map(r => r.tmdb_id))
+      if (!isTmdbConfigured || !idsKey) { setMovies([]); setBusy(false); return }
+      const results = await getMovies(idsKey.split(',').map(Number))
       if (!alive) return
       setMovies(results)
       setBusy(false)
     }
     void load()
     return () => { alive = false }
-  }, [mode, rows.length, rows.map(r => r.tmdb_id).join(',')])
+  }, [mode, idsKey])
   return <div className="page-stack"><PageTitle eyebrow="SUA ESTANTE" title="Minha lista" subtitle="Tudo o que você quer assistir e o que já faz parte da sua história." /><div className="segmented-tabs"><button className={mode === 'watchlist' ? 'selected' : ''} onClick={() => setMode('watchlist')}><Bookmark size={16} /> Quero assistir <span>{watchlist.length}</span></button><button className={mode === 'watched' ? 'selected' : ''} onClick={() => setMode('watched')}><Check size={16} /> Já assisti <span>{watched.length}</span></button></div>{busy ? <div className="center-loading"><LoaderCircle className="spin" /> Carregando sua estante...</div> : movies.length ? <div className="movie-grid">{movies.map(m => <div key={m.id} className="movie-grid-item"><MovieCard movie={m} onClick={() => onOpenMovie(m)} />{mode === 'watched' && <div className="personal-rating-note">{watched.find(w => w.tmdb_id === m.id)?.personal_rating != null ? <><Star size={12} fill="currentColor" /> {watched.find(w => w.tmdb_id === m.id)?.personal_rating?.toFixed(1)} / 5</> : 'Ainda sem nota'}</div>}</div>)}</div> : <EmptyState icon={mode === 'watchlist' ? Bookmark : Film} title={mode === 'watchlist' ? 'Sua lista está vazia' : 'Ainda não há filmes assistidos'} description={mode === 'watchlist' ? 'Explore o catálogo e salve os filmes que quer ver.' : 'Quando marcar um filme como assistido, ele aparecerá aqui.'} />}</div>
 }
 
@@ -860,7 +861,7 @@ function GroupPage({ group, currentUserId, onlineUsers, onBack, onGroupUpdated, 
     {error && <div className="error-banner">{error}</div>}
     <section className="group-metrics"><div className="metric-card"><span>MÉDIA DO GRUPO</span><b>{overallAvg != null ? overallAvg.toFixed(1) : '—'}<small>/10</small></b><p>Média das notas enviadas</p></div><div className="metric-card"><span>AVALIAÇÕES</span><b>{ratings.length}</b><p>Notas registradas</p></div><div className="metric-card"><span>INTEGRANTES</span><b>{totalMembers}</b><p>Participantes do clube</p></div><div className="metric-card"><span>PENDÊNCIAS</span><b>{Math.max(0, totalPossibleRatings - ratings.length)}</b><p>Notas ainda não enviadas*</p></div></section>
     <section className="section-block"><div className="section-heading"><div><h2>Estante do grupo</h2><p>Filmes sugeridos e sessões compartilhadas.</p></div><div className="segmented-filter"><button className={filter === 'all' ? 'selected' : ''} onClick={() => setFilter('all')}>Todos</button><button className={filter === 'watchlist' ? 'selected' : ''} onClick={() => setFilter('watchlist')}>Quero assistir</button><button className={filter === 'watched' ? 'selected' : ''} onClick={() => setFilter('watched')}>Assistidos</button></div></div>
-    {busy && !groupMovies.length ? <div className="center-loading"><LoaderCircle className="spin" /> Carregando estante...</div> : filteredMovies.length ? <div className="movie-grid">{filteredMovies.map(item => { const movie = movieDetails.find(m => m.id === item.tmdb_id); const stats = groupRatingStats.find(s => s.tmdb_id === item.tmdb_id); return movie ? <div className="movie-grid-item" key={item.tmdb_id}><MovieCard movie={movie} onClick={() => onOpenMovie(movie)} /><div className="group-movie-meta"><span>{item.status === 'watched' ? <><Check size={12} /> Assistido</> : <><Bookmark size={12} /> Na lista</>}</span><span>{stats ? <><Star size={12} fill="currentColor" /> {stats.average != null ? `${(stats.average * 2).toFixed(1)} / 10` : '—'} · {stats.ratingCount}/{members.length} notas · {stats.pending} pendentes</> : 'Sem avaliações'}</span></div><div className="suggested-by">Sugerido por {members.find(m => m.user_id === item.added_by)?.profile?.display_name || 'integrante'}</div><div className="group-card-actions" style={{ flexWrap: 'wrap' }}><select aria-label="Status do filme" style={{ flex: '1 0 100%', width: '100%', minWidth: 0, padding: '8px', borderRadius: 9, background: '#0b1a33', color: '#eef2fa', border: '1px solid rgba(244,200,75,.35)' }} value={item.status} onChange={e => void changeStatus(item, e.target.value as GroupMovie['status'])}><option value="watchlist">Quero assistir</option><option value="watched">Assistidos</option></select><button onClick={() => void removeMovie(item)}>Remover</button></div><GroupRatingEditor groupId={group.id} movieId={item.tmdb_id} currentUserId={currentUserId} ratings={ratings.filter(r => r.tmdb_id === item.tmdb_id)} members={members} onSaved={load} notify={notify} /></div> : null })}</div> : <EmptyState icon={Film} title="A estante ainda está vazia" description="Abra um filme no catálogo e adicione-o a este grupo." />}</section>
+    {busy && !groupMovies.length ? <div className="center-loading"><LoaderCircle className="spin" /> Carregando estante...</div> : filteredMovies.length ? <div className="movie-grid">{filteredMovies.map(item => { const movie = movieDetails.find(m => m.id === item.tmdb_id); const stats = groupRatingStats.find(s => s.tmdb_id === item.tmdb_id); return movie ? <div className="movie-grid-item" key={item.tmdb_id}><MovieCard movie={movie} onClick={() => onOpenMovie(movie)} /><div className="group-movie-meta"><span>{item.status === 'watched' ? <><Check size={12} /> Assistido</> : <><Bookmark size={12} /> Na lista</>}</span><span>{stats ? <><Star size={12} fill="currentColor" /> {stats.average != null ? `${(stats.average * 2).toFixed(1)} / 10` : '—'} · {stats.ratingCount}/{members.length} notas · {stats.pending} pendentes</> : 'Sem avaliações'}</span></div><div className="suggested-by">Sugerido por {members.find(m => m.user_id === item.added_by)?.profile?.display_name || 'integrante'}</div><div className="group-card-actions" style={{ flexWrap: 'wrap' }}><select aria-label="Status do filme" style={{ flex: '1 0 100%', width: '100%', minWidth: 0, padding: '8px', borderRadius: 9, background: '#0b1a33', color: '#eef2fa', border: '1px solid rgba(244,200,75,.35)' }} value={item.status} onChange={e => void changeStatus(item, e.target.value as GroupMovie['status'])}><option value="watchlist">Quero assistir</option><option value="watched">Assistidos</option></select><button onClick={() => void removeMovie(item)}>Remover</button></div><GroupRatingEditor groupId={group.id} movieId={item.tmdb_id} currentUserId={currentUserId} ratings={ratings.filter(r => r.tmdb_id === item.tmdb_id)} members={members} onSaved={load} notify={notify} /></div> : null })}</div> : <EmptyState icon={Film} title="A estante ainda está vazia" description="Abra um filme no catálogo e adicione-o a este grupo." /></section>
     <section className="section-block"><div className="section-heading"><div><h2>Integrantes</h2><p>Notas individuais não são compartilhadas fora deste grupo.</p></div></div><div className="members-row">{members.map(member => <button className="member-pill" style={{ color: 'inherit', textAlign: 'left' }} key={member.user_id} onClick={() => onOpenProfile(member.user_id)}><Avatar profile={member.profile} size="sm" online={onlineUsers.has(member.user_id)} /><div><b>{member.profile?.display_name || 'Cinéfilo'}</b><span>@{member.profile?.username || 'membro'} {member.user_id === currentUserId ? '• você' : ''}</span></div>{member.role === 'owner' && <span className="owner-chip">CRIADOR</span>}</button>)}</div></section>
     <GroupStats groupMovies={groupMovies} ratings={ratings} members={members} movieDetails={movieDetails} />
     <button className="outline-button" onClick={() => void leaveOrDelete()}><LogOut size={15} /> {isOwner ? 'Excluir grupo' : 'Sair do grupo'}</button>
@@ -1162,13 +1163,15 @@ function ProfilePage({ profile, watched, watchlist, groups, onlineUsers, onSave,
   const [recent, setRecent] = useState<Movie[]>([])
   const [activityMovies, setActivityMovies] = useState<Movie[]>([])
   const [cropFile, setCropFile] = useState<File | null>(null)
+  const watchedIdsKey = useMemo(() => watched.slice(0, 20).map(w => w.tmdb_id).join(','), [watched])
   useEffect(() => { void onRefresh() }, [onRefresh])
   useEffect(() => {
     let alive = true
-    if (!watched.length || !isTmdbConfigured) { setRecent([]); setActivityMovies([]); return }
-    Promise.allSettled(watched.slice(0, 20).map(m => getMovie(m.tmdb_id))).then(rows => { if (alive) { const loaded = rows.filter((r): r is PromiseFulfilledResult<Movie> => r.status === 'fulfilled').map(r => r.value); setActivityMovies(loaded); setRecent(loaded.slice(0, 8)) } })
+    if (!watchedIdsKey || !isTmdbConfigured) { setRecent([]); setActivityMovies([]); return }
+    const ids = watchedIdsKey.split(',').map(Number)
+    Promise.allSettled(ids.map(id => getMovie(id))).then(rows => { if (alive) { const loaded = rows.filter((r): r is PromiseFulfilledResult<Movie> => r.status === 'fulfilled').map(r => r.value); setActivityMovies(loaded); setRecent(loaded.slice(0, 8)) } })
     return () => { alive = false }
-  }, [watched.map(w => w.tmdb_id).join(',')])
+  }, [watchedIdsKey])
   async function save(event: FormEvent) {
     event.preventDefault(); setBusy(true)
     const { data, error } = await db.from('profiles').update({ username: username.toLowerCase(), display_name: name.trim(), bio: bio.trim() || null, avatar_url: avatar.trim() || null }).eq('id', profile.id).select().single()
@@ -1222,6 +1225,7 @@ function MovieModal({ movie, userId, watched, watchlisted, groups, friends, onli
   const [personalLoaded, setPersonalLoaded] = useState(false)
   const director = movie.credits?.crew?.find(person => person.job === 'Director')?.name
   const cast = movie.credits?.cast?.slice(0, 6) ?? []
+  const groupIdsKey = useMemo(() => groups.map(g => g.id).join(','), [groups])
   useEffect(() => {
     let alive = true
     async function load() {
@@ -1230,16 +1234,17 @@ function MovieModal({ movie, userId, watched, watchlisted, groups, friends, onli
         if (data) { setRating(data.personal_rating == null ? '' : String(data.personal_rating)); setReview(data.review || ''); setIsFavorite(data.is_favorite); setWatchDate(data.watched_at) }
         setPersonalLoaded(true)
       }
-      const { data: w } = await db.from('group_ratings').select('*').eq('tmdb_id', movie.id).in('group_id', groups.map(g => g.id).length ? groups.map(g => g.id) : ['00000000-0000-0000-0000-000000000000'])
+      const groupIds = groupIdsKey ? groupIdsKey.split(',') : ['00000000-0000-0000-0000-000000000000']
+      const { data: w } = await db.from('group_ratings').select('*').eq('tmdb_id', movie.id).in('group_id', groupIds)
       if (alive) setGroupRatings((w ?? []) as GroupRating[])
     }
     void load()
     return () => { alive = false }
-  }, [movie.id, userId, groups])
+  }, [movie.id, userId, groupIdsKey])
 
   useEffect(() => {
-    if (!groups.length) return
-    const groupIds = groups.map(g => g.id)
+    if (!groupIdsKey) return
+    const groupIds = groupIdsKey.split(',')
     const channel = db
       .channel(`realtime:movie-ratings:${movie.id}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'group_ratings', filter: `tmdb_id=eq.${movie.id}` }, () => {
@@ -1255,7 +1260,7 @@ function MovieModal({ movie, userId, watched, watchlisted, groups, friends, onli
     return () => {
       void db.removeChannel(channel)
     }
-  }, [movie.id, groups])
+  }, [movie.id, groupIdsKey])
 
   async function toggleWatchlist() {
     setBusy(true)
