@@ -1,4 +1,3 @@
-
 import {
   useCallback,
   useEffect,
@@ -18,6 +17,14 @@ export type Friendship = {
   requester: string
   addressee: string
   status: 'pending' | 'accepted'
+}
+
+export type DirectMessage = {
+  id: string
+  sender_id: string
+  recipient_id: string
+  body: string
+  created_at: string
 }
 
 const row: CSSProperties = {
@@ -43,6 +50,153 @@ function formatDate(value: string) {
   if (!value) return ''
   const date = new Date(`${value.slice(0, 10)}T12:00:00`)
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString('pt-BR')
+}
+
+function DirectChat({
+  me,
+  otherId,
+  otherName,
+  notify,
+}: {
+  me: string
+  otherId: string
+  otherName: string
+  notify: (m: string) => void
+}) {
+  const [messages, setMessages] = useState<DirectMessage[]>([])
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const bottomRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!me || !otherId || me === otherId) return
+    let alive = true
+
+    async function loadMessages() {
+      const { data, error } = await db
+        .from('direct_messages')
+        .select('*')
+        .or(`and(sender_id.eq.${me},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${me})`)
+        .order('created_at', { ascending: true })
+        .limit(100)
+
+      if (!alive) return
+      if (error) {
+        notify('Não foi possível carregar o chat. Confira a tabela direct_messages.')
+        return
+      }
+      setMessages((data ?? []) as DirectMessage[])
+    }
+
+    void loadMessages()
+
+    const channel = db
+      .channel(`dm:${[me, otherId].sort().join(':')}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'direct_messages' },
+        payload => {
+          const msg = payload.new as DirectMessage
+          const isPair =
+            (msg.sender_id === me && msg.recipient_id === otherId) ||
+            (msg.sender_id === otherId && msg.recipient_id === me)
+          if (!isPair) return
+          setMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]))
+        }
+      )
+      .subscribe()
+
+    return () => {
+      alive = false
+      void db.removeChannel(channel)
+    }
+  }, [me, otherId, notify])
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages.length])
+
+  async function send(e: FormEvent) {
+    e.preventDefault()
+    const clean = text.trim()
+    if (!clean || sending) return
+    setSending(true)
+    const { data, error } = await db
+      .from('direct_messages')
+      .insert({ sender_id: me, recipient_id: otherId, body: clean })
+      .select()
+      .single()
+
+    if (error) {
+      notify(error.message)
+    } else if (data) {
+      const created = data as DirectMessage
+      setMessages(prev => (prev.some(m => m.id === created.id) ? prev : [...prev, created]))
+      setText('')
+    }
+    setSending(false)
+  }
+
+  return (
+    <section className="section-block">
+      <div className="section-heading">
+        <div>
+          <h2>Chat com {otherName}</h2>
+          <p>Mensagens de texto em tempo real.</p>
+        </div>
+      </div>
+
+      <div
+        style={{
+          maxHeight: 300,
+          overflowY: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+          marginBottom: 10,
+          padding: 12,
+          borderRadius: 13,
+          background: 'var(--panel)',
+          border: '1px solid var(--border)',
+        }}
+      >
+        {messages.length === 0
+          ? <p className="muted">Nenhuma mensagem ainda. Mande o primeiro oi.</p>
+          : messages.map(m => {
+            const mine = m.sender_id === me
+            return (
+              <div
+                key={m.id}
+                style={{
+                  alignSelf: mine ? 'flex-end' : 'flex-start',
+                  maxWidth: '80%',
+                  padding: '8px 12px',
+                  borderRadius: 12,
+                  background: mine ? 'rgba(244,200,75,.2)' : 'rgba(255,255,255,.08)',
+                  whiteSpace: 'pre-wrap',
+                }}
+              >
+                <div>{m.body}</div>
+              </div>
+            )
+          })}
+        <div ref={bottomRef} />
+      </div>
+
+      <form onSubmit={e => void send(e)} style={row}>
+        <input
+          value={text}
+          onChange={e => setText(e.target.value)}
+          maxLength={2000}
+          placeholder={`Escreva para ${otherName}...`}
+          style={{ flex: 1, minWidth: 180 }}
+        />
+        <button className="primary-button" disabled={sending || !text.trim()}>
+          {sending ? 'Enviando...' : 'Enviar'}
+        </button>
+      </form>
+    </section>
+  )
 }
 
 export function SocialPage({
@@ -96,6 +250,14 @@ export function SocialPage({
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    const channel = db
+      .channel(`realtime:social:${me}:${userId || 'list'}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships' }, () => { void load() })
+      .subscribe()
+    return () => { void db.removeChannel(channel) }
+  }, [me, userId, load])
 
   useEffect(() => {
     let alive = true
@@ -174,8 +336,15 @@ export function SocialPage({
 
     void openProfile()
 
+    const channel = db
+      .channel(`realtime:profile:${userId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'watched_movies', filter: `user_id=eq.${userId}` }, () => { void openProfile() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'watchlist_movies', filter: `user_id=eq.${userId}` }, () => { void openProfile() })
+      .subscribe()
+
     return () => {
       alive = false
+      void db.removeChannel(channel)
     }
   }, [userId, notify])
 
@@ -350,6 +519,15 @@ export function SocialPage({
               </section>
 
               {actions(profile.id)}
+
+              {profile.id !== me && (
+                <DirectChat
+                  me={me}
+                  otherId={profile.id}
+                  otherName={profile.display_name}
+                  notify={notify}
+                />
+              )}
 
               <section className="profile-stats-grid">
                 <div className="profile-stat">
