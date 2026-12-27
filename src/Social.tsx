@@ -7,7 +7,7 @@ import {
   type PointerEvent,
   type CSSProperties,
 } from 'react'
-import { ArrowLeft, Film, MessageCircle, Search, Send, X } from 'lucide-react'
+import { ArrowLeft, Check, Film, MessageCircle, Pencil, Search, Send, Trash2, X } from 'lucide-react'
 import { supabase } from './lib/supabase'
 import { getMovie, getMovies, getTrending, isTmdbConfigured, poster, searchMovies } from './lib/tmdb'
 import type { Movie, Profile, PersonalMovie, WatchlistMovie } from './types'
@@ -29,6 +29,7 @@ export type DirectMessage = {
   movie_title?: string | null
   movie_poster_path?: string | null
   movie_release_year?: string | null
+  edited_at?: string | null
   created_at: string
 }
 
@@ -57,6 +58,13 @@ export function formatLastSeen(iso?: string | null, isOnline?: boolean): string 
   const diffHours = Math.floor(diffMin / 60)
   if (diffHours < 24) return `Visto há ${diffHours}h`
   return `Visto em ${date.toLocaleDateString('pt-BR')} às ${date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
+}
+
+function formatMessageTime(iso?: string | null): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
 }
 
 export function AvatarWithPresence({
@@ -218,6 +226,200 @@ export function AvatarCropper({
   )
 }
 
+function MessageBubble({
+  message,
+  mine,
+  isEditing,
+  editDraft,
+  busyAction,
+  onStartEdit,
+  onChangeEdit,
+  onCancelEdit,
+  onSaveEdit,
+  onDelete,
+  onOpenMovie,
+}: {
+  message: DirectMessage
+  mine: boolean
+  isEditing: boolean
+  editDraft: string
+  busyAction: boolean
+  onStartEdit: () => void
+  onChangeEdit: (value: string) => void
+  onCancelEdit: () => void
+  onSaveEdit: () => void
+  onDelete: () => void
+  onOpenMovie: (msg: DirectMessage) => void
+}) {
+  const [hovered, setHovered] = useState(false)
+  const posterUrl = message.movie_poster_path ? poster(message.movie_poster_path, 'w185') : null
+  const showActions = mine && !isEditing && hovered
+
+  return (
+    <div
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{
+        position: 'relative',
+        alignSelf: mine ? 'flex-end' : 'flex-start',
+        maxWidth: '78%',
+        padding: '10px 14px',
+        borderRadius: 14,
+        background: mine ? 'rgba(244,200,75,.2)' : 'rgba(255,255,255,.08)',
+        display: 'grid',
+        gap: 6,
+      }}
+    >
+      {showActions && (
+        <div
+          style={{
+            position: 'absolute',
+            top: -12,
+            right: 8,
+            display: 'inline-flex',
+            gap: 4,
+            padding: '2px 5px',
+            borderRadius: 999,
+            background: '#09142a',
+            border: '1px solid rgba(244,200,75,.38)',
+            boxShadow: '0 6px 18px rgba(0,0,0,.35)',
+            zIndex: 2,
+          }}
+        >
+          <button
+            type="button"
+            onClick={onStartEdit}
+            disabled={busyAction}
+            title="Editar mensagem"
+            aria-label="Editar mensagem"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 26,
+              height: 26,
+              borderRadius: '50%',
+              border: 'none',
+              background: 'transparent',
+              color: '#eef2fa',
+              cursor: 'pointer',
+            }}
+          >
+            <Pencil size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={onDelete}
+            disabled={busyAction}
+            title="Apagar mensagem"
+            aria-label="Apagar mensagem"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 26,
+              height: 26,
+              borderRadius: '50%',
+              border: 'none',
+              background: 'transparent',
+              color: '#fda4af',
+              cursor: 'pointer',
+            }}
+          >
+            <Trash2 size={13} />
+          </button>
+        </div>
+      )}
+
+      {isEditing ? (
+        <div style={{ display: 'grid', gap: 8, minWidth: 220 }}>
+          <textarea
+            value={editDraft}
+            onChange={e => onChangeEdit(e.target.value)}
+            maxLength={2000}
+            rows={2}
+            autoFocus
+            style={{
+              width: '100%',
+              padding: 8,
+              borderRadius: 8,
+              background: '#050d1d',
+              color: '#eef2fa',
+              border: '1px solid rgba(244,200,75,.45)',
+              resize: 'vertical',
+            }}
+          />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+            <button
+              type="button"
+              className="outline-button"
+              onClick={onCancelEdit}
+              disabled={busyAction}
+              style={{ padding: '4px 10px', fontSize: '0.8rem' }}
+            >
+              <X size={13} /> Cancelar
+            </button>
+            <button
+              type="button"
+              className="primary-button"
+              onClick={onSaveEdit}
+              disabled={busyAction || !editDraft.trim()}
+              style={{ padding: '4px 10px', fontSize: '0.8rem' }}
+            >
+              <Check size={13} /> Salvar
+            </button>
+          </div>
+        </div>
+      ) : (
+        message.body && <div style={{ whiteSpace: 'pre-wrap' }}>{message.body}</div>
+      )}
+
+      {message.movie_id && (
+        <button
+          type="button"
+          onClick={() => onOpenMovie(message)}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: 8,
+            borderRadius: 10,
+            border: '1px solid rgba(244,200,75,.35)',
+            background: 'rgba(5,13,29,.72)',
+            color: 'inherit',
+            textAlign: 'left',
+            cursor: 'pointer',
+          }}
+        >
+          {posterUrl ? (
+            <img src={posterUrl} alt={message.movie_title || 'Filme'} style={{ width: 42, height: 62, objectFit: 'cover', borderRadius: 6 }} />
+          ) : (
+            <Film size={24} />
+          )}
+          <div>
+            <strong style={{ display: 'block', fontSize: '0.92rem' }}>{message.movie_title || `Filme #${message.movie_id}`}</strong>
+            <span className="muted" style={{ fontSize: '0.8rem' }}>
+              {message.movie_release_year ? `${message.movie_release_year} · ` : ''}Toque para ver detalhes
+            </span>
+          </div>
+        </button>
+      )}
+
+      <div
+        className="muted"
+        style={{
+          fontSize: '0.72rem',
+          textAlign: mine ? 'right' : 'left',
+          opacity: 0.85,
+        }}
+      >
+        {formatMessageTime(message.created_at)}
+        {message.edited_at ? ' · editada' : ''}
+      </div>
+    </div>
+  )
+}
+
 export function FullScreenChatPage({
   me,
   otherId,
@@ -238,6 +440,10 @@ export function FullScreenChatPage({
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [attachedMovie, setAttachedMovie] = useState<Movie | null>(null)
+
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editDraft, setEditDraft] = useState('')
+  const [busyMessageId, setBusyMessageId] = useState<string | null>(null)
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [movieQuery, setMovieQuery] = useState('')
@@ -290,8 +496,9 @@ export function FullScreenChatPage({
 
     void loadMessages()
 
+    const channelName = `dm:${[me, otherId].sort().join(':')}`
     const channel = db
-      .channel(`dm:${[me, otherId].sort().join(':')}`)
+      .channel(channelName)
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'direct_messages' },
@@ -302,6 +509,28 @@ export function FullScreenChatPage({
             (msg.sender_id === otherId && msg.recipient_id === me)
           if (!isPair) return
           setMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]))
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'direct_messages' },
+        payload => {
+          const msg = payload.new as DirectMessage
+          const isPair =
+            (msg.sender_id === me && msg.recipient_id === otherId) ||
+            (msg.sender_id === otherId && msg.recipient_id === me)
+          if (!isPair) return
+          setMessages(prev => prev.map(m => (m.id === msg.id ? { ...m, ...msg } : m)))
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'direct_messages' },
+        payload => {
+          const oldRow = payload.old as { id?: string } | undefined
+          if (!oldRow?.id) return
+          setMessages(prev => prev.filter(m => m.id !== oldRow.id))
+          setEditingId(curr => (curr === oldRow.id ? null : curr))
         }
       )
       .subscribe()
@@ -377,6 +606,65 @@ export function FullScreenChatPage({
     setSending(false)
   }
 
+  function startEditMessage(msg: DirectMessage) {
+    setEditingId(msg.id)
+    setEditDraft(msg.body)
+  }
+
+  function cancelEditMessage() {
+    setEditingId(null)
+    setEditDraft('')
+  }
+
+  async function saveEditMessage(msgId: string) {
+    const clean = editDraft.trim()
+    if (!clean || busyMessageId) return
+    setBusyMessageId(msgId)
+    const editedAt = new Date().toISOString()
+
+    const { data, error } = await db
+      .from('direct_messages')
+      .update({ body: clean, edited_at: editedAt })
+      .eq('id', msgId)
+      .eq('sender_id', me)
+      .select()
+      .single()
+
+    setBusyMessageId(null)
+    if (error) {
+      notify(error.message)
+      return
+    }
+    if (data) {
+      const updated = data as DirectMessage
+      setMessages(prev => prev.map(m => (m.id === msgId ? { ...m, ...updated } : m)))
+      setEditingId(null)
+      setEditDraft('')
+      notify('Mensagem editada.')
+    }
+  }
+
+  async function deleteMessage(msgId: string) {
+    if (busyMessageId) return
+    if (!window.confirm('Apagar esta mensagem?')) return
+    setBusyMessageId(msgId)
+
+    const { error } = await db
+      .from('direct_messages')
+      .delete()
+      .eq('id', msgId)
+      .eq('sender_id', me)
+
+    setBusyMessageId(null)
+    if (error) {
+      notify(error.message)
+      return
+    }
+    setMessages(prev => prev.filter(m => m.id !== msgId))
+    if (editingId === msgId) cancelEditMessage()
+    notify('Mensagem apagada.')
+  }
+
   const otherName = otherProfile?.display_name || otherProfile?.username || 'Conversa'
 
   return (
@@ -414,7 +702,7 @@ export function FullScreenChatPage({
           overflowY: 'auto',
           display: 'flex',
           flexDirection: 'column',
-          gap: 10,
+          gap: 12,
           padding: 16,
           borderRadius: 14,
           background: 'var(--panel)',
@@ -424,56 +712,22 @@ export function FullScreenChatPage({
         {messages.length === 0 ? (
           <p className="muted">Nenhuma mensagem ainda. Mande o primeiro oi ou anexe um filme.</p>
         ) : (
-          messages.map(m => {
-            const mine = m.sender_id === me
-            const posterUrl = m.movie_poster_path ? poster(m.movie_poster_path, 'w185') : null
-            return (
-              <div
-                key={m.id}
-                style={{
-                  alignSelf: mine ? 'flex-end' : 'flex-start',
-                  maxWidth: '78%',
-                  padding: '10px 14px',
-                  borderRadius: 14,
-                  background: mine ? 'rgba(244,200,75,.2)' : 'rgba(255,255,255,.08)',
-                  display: 'grid',
-                  gap: 8,
-                }}
-              >
-                {m.body && <div style={{ whiteSpace: 'pre-wrap' }}>{m.body}</div>}
-                {m.movie_id && (
-                  <button
-                    type="button"
-                    onClick={() => void openMovieFromMessage(m)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 10,
-                      padding: 8,
-                      borderRadius: 10,
-                      border: '1px solid rgba(244,200,75,.35)',
-                      background: 'rgba(5,13,29,.72)',
-                      color: 'inherit',
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {posterUrl ? (
-                      <img src={posterUrl} alt={m.movie_title || 'Filme'} style={{ width: 42, height: 62, objectFit: 'cover', borderRadius: 6 }} />
-                    ) : (
-                      <Film size={24} />
-                    )}
-                    <div>
-                      <strong style={{ display: 'block', fontSize: '0.92rem' }}>{m.movie_title || `Filme #${m.movie_id}`}</strong>
-                      <span className="muted" style={{ fontSize: '0.8rem' }}>
-                        {m.movie_release_year ? `${m.movie_release_year} · ` : ''}Toque para ver detalhes
-                      </span>
-                    </div>
-                  </button>
-                )}
-              </div>
-            )
-          })
+          messages.map(m => (
+            <MessageBubble
+              key={m.id}
+              message={m}
+              mine={m.sender_id === me}
+              isEditing={editingId === m.id}
+              editDraft={editDraft}
+              busyAction={busyMessageId === m.id}
+              onStartEdit={() => startEditMessage(m)}
+              onChangeEdit={setEditDraft}
+              onCancelEdit={cancelEditMessage}
+              onSaveEdit={() => void saveEditMessage(m.id)}
+              onDelete={() => void deleteMessage(m.id)}
+              onOpenMovie={msg => void openMovieFromMessage(msg)}
+            />
+          ))
         )}
         <div ref={bottomRef} />
       </div>
