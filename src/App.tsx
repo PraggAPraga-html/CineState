@@ -57,7 +57,6 @@ import { AvatarCropper, AvatarWithPresence, FullScreenChatPage, SocialPage, type
 
 const db = supabase!
 const STORAGE_NAV_KEY = 'cinestate:nav:v1'
-const recentDmNotifications = new Map<string, number>()
 
 const tabs: { id: Tab; label: string; icon: typeof Home }[] = [
   { id: 'home', label: 'Início', icon: Home },
@@ -96,17 +95,6 @@ function writeSavedNav(next: SavedNavState) {
 function isMobileViewport(): boolean {
   if (typeof window === 'undefined') return false
   return window.matchMedia('(max-width: 820px)').matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
-}
-
-function rememberDmNotification(id: string): boolean {
-  const now = Date.now()
-  if (recentDmNotifications.has(id)) return false
-  recentDmNotifications.set(id, now)
-  if (recentDmNotifications.size > 200) {
-    const oldest = recentDmNotifications.keys().next().value
-    if (oldest) recentDmNotifications.delete(oldest)
-  }
-  return true
 }
 
 function playWaterDropSound() {
@@ -519,10 +507,10 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   const totalUnread = useMemo(() => Object.values(unreadBySender).reduce((acc, n) => acc + n, 0), [unreadBySender])
   const activeChatRef = useRef<string | null>(chatUserId)
   activeChatRef.current = chatUserId
-  const senderCacheRef = useRef>(new Map())
-  const readInFlightRef = useRef>>(new Map())
+  const senderCacheRef = useRef<Map<string, string>>(new Map())
+  const readInFlightRef = useRef<Map<string, Promise<void>>>(new Map())
   const navStackRef = useRef<SavedNavState[]>([])
-  const skipNextPushRef = useRef(false)
+  const ignoringPopRef = useRef(false)
   const prevNavRef = useRef<SavedNavState>({
     tab: initialNav.tab ?? 'home',
     activeGroupId: initialNav.activeGroupId ?? null,
@@ -571,7 +559,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
 
       const task = (async () => {
         const readAt = new Date().toISOString()
-        const { error } = await db
+        const { data, error } = await db
           .from('direct_messages')
           .update({ read_at: readAt })
           .eq('recipient_id', session.user.id)
@@ -579,7 +567,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           .is('read_at', null)
           .select('id')
 
-        if (error) {
+        if (error || !data) {
           void refreshUnread()
         }
       })().finally(() => {
@@ -594,14 +582,13 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
 
   const openChatWithUser = useCallback(
     (otherId: string, attachment: Movie | null = null) => {
-      clearUnreadForSender(otherId)
       setChatAttachment(attachment)
       setChatUserId(otherId)
       setSocial(null)
       setMobileMenu(false)
       void markMessagesAsRead(otherId)
     },
-    [clearUnreadForSender, markMessagesAsRead]
+    [markMessagesAsRead]
   )
 
   const refreshFriends = useCallback(async () => {
@@ -690,11 +677,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           void markMessagesAsRead(msg.sender_id)
           return
         }
-        setUnreadBySender(prev => ({
-          ...prev,
-          [msg.sender_id]: (prev[msg.sender_id] ?? 0) + 1,
-        }))
-        if (msg.id && !rememberDmNotification(msg.id)) return
+        void refreshUnread()
         let senderName = senderCacheRef.current.get(msg.sender_id) ?? ''
         if (!senderName) {
           const { data } = await db.from('profiles').select('display_name,username').eq('id', msg.sender_id).maybeSingle()
@@ -709,11 +692,8 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           notify(`${senderName}: ${preview}`)
         }
       })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${userId}` }, payload => {
-        const msg = payload.new as Partial<DirectMessage> | undefined
-        if (msg?.sender_id && msg.read_at) {
-          clearUnreadForSender(msg.sender_id)
-        }
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${userId}` }, () => {
+        void refreshUnread()
       })
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${userId}` }, () => {
         void refreshUnread()
@@ -723,36 +703,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     return () => {
       void db.removeChannel(channel)
     }
-  }, [session.user.id, notify, refreshUnread, clearUnreadForSender, markMessagesAsRead])
-
-  useEffect(() => {
-    if (document.visibilityState !== 'visible' || !document.hasFocus()) return
-    if (chatUserId) {
-      void markMessagesAsRead(chatUserId)
-    } else {
-      void refreshUnread()
-    }
-  }, [chatUserId, markMessagesAsRead, refreshUnread])
-
-  useEffect(() => {
-    const onFocusOrVisible = () => {
-      if (document.visibilityState !== 'visible' || !document.hasFocus()) return
-      if (typeof window !== 'undefined' && 'Notification' in window) {
-        setNotifPermission(Notification.permission)
-      }
-      if (activeChatRef.current) {
-        void markMessagesAsRead(activeChatRef.current)
-      } else {
-        void refreshUnread()
-      }
-    }
-    window.addEventListener('focus', onFocusOrVisible)
-    document.addEventListener('visibilitychange', onFocusOrVisible)
-    return () => {
-      window.removeEventListener('focus', onFocusOrVisible)
-      document.removeEventListener('visibilitychange', onFocusOrVisible)
-    }
-  }, [markMessagesAsRead, refreshUnread])
+  }, [session.user.id, notify, refreshUnread, markMessagesAsRead])
 
   useEffect(() => {
     const userId = session.user.id
@@ -760,7 +711,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       void db.from('profiles').update({ last_seen_at: new Date().toISOString() }).eq('id', userId)
     }
     touchLastSeen()
-    const heartbeatTimer = window.setInterval(touchLastSeen, 60_000)
+    const heartbeat = window.setInterval(touchLastSeen, 60_000)
     const presenceChannel = db.channel('presence:cinestate', { config: { presence: { key: userId } } })
     const syncOnline = () => {
       const state = presenceChannel.presenceState() as Record<string, unknown[]>
@@ -780,7 +731,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       })
     window.addEventListener('beforeunload', touchLastSeen)
     return () => {
-      window.clearInterval(heartbeatTimer)
+      window.clearInterval(heartbeat)
       window.removeEventListener('beforeunload', touchLastSeen)
       void db.removeChannel(presenceChannel)
     }
@@ -816,11 +767,11 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     const current: SavedNavState = { tab, activeGroupId: activeGroup?.id ?? null, social, chatUserId }
     const prev = prevNavRef.current
     if (prev.tab !== current.tab || prev.activeGroupId !== current.activeGroupId || prev.social !== current.social || prev.chatUserId !== current.chatUserId) {
-      if (!skipNextPushRef.current) {
+      if (!ignoringPopRef.current) {
         navStackRef.current.push(prev)
         window.history.pushState({ cineStateNav: navStackRef.current.length }, '')
       }
-      skipNextPushRef.current = false
+      ignoringPopRef.current = false
       prevNavRef.current = current
     }
   }, [tab, activeGroup?.id, social, chatUserId])
@@ -837,7 +788,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       }
       const prev = navStackRef.current.pop()
       if (prev) {
-        skipNextPushRef.current = true
+        ignoringPopRef.current = true
         setChatUserId(prev.chatUserId ?? null)
         setSocial(prev.social ?? null)
         setActiveGroup(prev.activeGroupId ? groups.find(g => g.id === prev.activeGroupId) ?? null : null)
@@ -1060,7 +1011,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           groups={groups}
           friends={friends}
           onlineUsers={onlineUsers}
-          onSendToChat={(friendId, movie) => { setSelectedMovie(null); openChatWithUser(friendId, movie) }}
+          onSendToChat={(friendId, movie) => openChatWithUser(friendId, movie)}
           onClose={() => setSelectedMovie(null)}
           onRefresh={refreshPersonal}
           notify={notify}
