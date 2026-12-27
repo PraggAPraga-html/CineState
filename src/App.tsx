@@ -192,10 +192,15 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       setGroups(mapped as CineGroup[])
       if (initialNav.activeGroupId) {
         const savedGroup = mapped.find((g: CineGroup) => g.id === initialNav.activeGroupId)
-        if (savedGroup) setActiveGroup(savedGroup as CineGroup)
+        if (savedGroup) setActiveGroup(prev => (prev && prev.id === savedGroup.id ? { ...savedGroup, ...prev } : (savedGroup as CineGroup)))
       }
     } else setGroups([])
   }, [session.user.id, notify, initialNav.activeGroupId])
+
+  const handleGroupUpdated = useCallback((updated: CineGroup) => {
+    setActiveGroup(prev => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev))
+    setGroups(prev => prev.map(g => (g.id === updated.id ? { ...g, ...updated } : g)))
+  }, [])
 
   const checkRequests = useCallback(async () => {
     const { count } = await db.from('friendships').select('*', { count: 'exact', head: true }).eq('addressee', session.user.id).eq('status', 'pending')
@@ -313,7 +318,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     <main className="main-area">
       <header className="topbar"><button className="icon-button mobile-menu-button" onClick={() => setMobileMenu(!mobileMenu)}><Menu size={20} /></button><div className="breadcrumb"><span>Seu espaço</span><b>/</b><strong>{activeGroup ? activeGroup.name : tabs.find(t => t.id === tab)?.label}</strong></div><div className="topbar-right"><span className="topbar-date">SEU UNIVERSO, NO SEU RITMO</span><button className="outline-button" onClick={() => setSocial('')}><Users size={15} /> Amigos{pending > 0 ? ` (${pending})` : ''}</button><button className="top-avatar" onClick={() => navTo('profile')} title="Abrir perfil"><Avatar profile={profile} size="sm" /></button></div></header>
       <div className="page-content">
-        {social !== null ? <SocialPage userId={social} me={session.user.id} onOpen={setSocial} onBack={() => setSocial(social && !activeGroup ? '' : null)} onOpenMovie={openMovie} onChange={() => void checkRequests()} notify={notify} /> : activeGroup ? <GroupPage group={activeGroup} currentUserId={session.user.id} onBack={() => setActiveGroup(null)} onLeft={async () => { setActiveGroup(null); await refreshPersonal() }} onOpenMovie={openMovie} onOpenProfile={setSocial} notify={notify} /> : tab === 'home' ? <HomePage profile={profile} trending={trending} popular={popular} topRated={topRated} watchedCount={watched.length} groupCount={groups.length} onOpenMovie={openMovie} onExplore={() => navTo('explore')} onGroups={() => navTo('groups')} loading={loadingData} /> : tab === 'explore' ? <ExplorePage onOpenMovie={openMovie} /> : tab === 'lists' ? <ListsPage watched={watched} watchlist={watchlist} onOpenMovie={openMovie} /> : tab === 'groups' ? <GroupsPage groups={groups} onOpenGroup={setActiveGroup} onRefresh={refreshPersonal} notify={notify} /> : <ProfilePage profile={profile} watched={watched} watchlist={watchlist} groups={groups} onSave={updateProfile} onOpenMovie={openMovie} onRefresh={refreshPersonal} notify={notify} />}
+        {social !== null ? <SocialPage userId={social} me={session.user.id} onOpen={setSocial} onBack={() => setSocial(social && !activeGroup ? '' : null)} onOpenMovie={openMovie} onChange={() => void checkRequests()} notify={notify} /> : activeGroup ? <GroupPage group={activeGroup} currentUserId={session.user.id} onBack={() => setActiveGroup(null)} onGroupUpdated={handleGroupUpdated} onLeft={async () => { setActiveGroup(null); await refreshPersonal() }} onOpenMovie={openMovie} onOpenProfile={setSocial} notify={notify} /> : tab === 'home' ? <HomePage profile={profile} trending={trending} popular={popular} topRated={topRated} watchedCount={watched.length} groupCount={groups.length} onOpenMovie={openMovie} onExplore={() => navTo('explore')} onGroups={() => navTo('groups')} loading={loadingData} /> : tab === 'explore' ? <ExplorePage onOpenMovie={openMovie} /> : tab === 'lists' ? <ListsPage watched={watched} watchlist={watchlist} onOpenMovie={openMovie} /> : tab === 'groups' ? <GroupsPage groups={groups} onOpenGroup={setActiveGroup} onRefresh={refreshPersonal} notify={notify} /> : <ProfilePage profile={profile} watched={watched} watchlist={watchlist} groups={groups} onSave={updateProfile} onOpenMovie={openMovie} onRefresh={refreshPersonal} notify={notify} />}
       </div>
       <footer className="tmdb-attribution">Este produto utiliza a API do TMDB, mas não é endossado nem certificado pelo TMDB. <a href="https://www.themoviedb.org/" target="_blank" rel="noreferrer">The Movie Database</a>.</footer>
       <nav className="mobile-nav">{tabs.map(item => <button key={item.id} className={tab === item.id && !activeGroup ? 'mobile-nav-item active' : 'mobile-nav-item'} onClick={() => navTo(item.id)}><item.icon size={19} /><span>{item.label}</span></button>)}</nav>
@@ -453,11 +458,11 @@ function GroupsPage({ groups, onOpenGroup, onRefresh, notify }: { groups: CineGr
   }
   return <div className="page-stack"><PageTitle eyebrow="ASSISTIR JUNTOS" title="Seus grupos" subtitle="Clubes independentes para compartilhar listas, opiniões e sessões." action={<div className="title-actions"><button className="outline-button" onClick={() => { setJoining(!joining); setCreating(false); setError('') }}><Users size={16} /> Entrar com código</button><button className="primary-button" onClick={() => { setCreating(!creating); setJoining(false); setError('') }}><Plus size={17} /> Criar grupo</button></div>} />
     {(creating || joining) && <form className="inline-form-card" onSubmit={creating ? e => void createGroup(e) : e => void joinGroup(e)}><div className="inline-form-heading"><div><span className="eyebrow">{creating ? 'NOVO CLUBE' : 'CONVITE'}</span><h3>{creating ? 'Dê um nome ao seu grupo.' : 'Entre com um código de convite.'}</h3></div><button type="button" className="icon-button" onClick={() => { setCreating(false); setJoining(false) }}><X size={18} /></button></div>{creating ? <><label>Nome do grupo<input value={name} onChange={e => setName(e.target.value)} minLength={2} maxLength={50} required placeholder="Ex.: Clube da sexta-feira" /></label><label>Descrição <span className="muted">(opcional)</span><textarea value={description} onChange={e => setDescription(e.target.value)} maxLength={240} placeholder="Qual é a proposta do clube?" /></label></> : <label>Código de convite<input className="invite-input" value={invite} onChange={e => setInvite(e.target.value.toUpperCase())} maxLength={8} required placeholder="Ex.: A1B2C3D4" /></label>}{error && <div className="error-banner">{error}</div>}<button className="primary-button" disabled={busy}>{busy ? <LoaderCircle className="spin" size={17} /> : creating ? 'Criar grupo' : 'Participar do grupo'}</button></form>}
-    {groups.length ? <div className="group-grid">{groups.map(group => <button className="group-card" key={group.id} onClick={() => onOpenGroup(group)}><div className="group-card-banner"><div className="group-avatar"><Users size={26} /></div><span className="group-role">{group.role === 'owner' ? 'CRIADOR' : 'MEMBRO'}</span></div><div className="group-card-body"><h3>{group.name}</h3><p>{group.description || 'Um espaço para compartilhar filmes e opiniões.'}</p><div className="group-card-foot"><span><Users size={14} /> Clube de cinema</span><span>Abrir <ArrowUpRight size={14} /></span></div></div></button>)}</div> : <EmptyState icon={Users} title="Você ainda não participa de grupos" description="Crie seu primeiro clube ou entre com um código que recebeu de um amigo." action={<button className="primary-button" onClick={() => setCreating(true)}><Plus size={17} /> Criar primeiro grupo</button>} />}
+    {groups.length ? <div className="group-grid">{groups.map(group => <button className="group-card" key={group.id} onClick={() => onOpenGroup(group)}><div className="group-card-banner" style={group.image_url ? { backgroundImage: `linear-gradient(180deg, rgba(5,13,29,.25), rgba(5,13,29,.88)), url(${group.image_url})`, backgroundSize: 'cover', backgroundPosition: 'center' } : undefined}><div className="group-avatar" style={group.image_url ? { overflow: 'hidden', padding: 0 } : undefined}>{group.image_url ? <img src={group.image_url} alt={group.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Users size={26} />}</div><span className="group-role">{group.role === 'owner' ? 'CRIADOR' : 'MEMBRO'}</span></div><div className="group-card-body"><h3>{group.name}</h3><p>{group.description || 'Um espaço para compartilhar filmes e opiniões.'}</p><div className="group-card-foot"><span><Users size={14} /> Clube de cinema</span><span>Abrir <ArrowUpRight size={14} /></span></div></div></button>)}</div> : <EmptyState icon={Users} title="Você ainda não participa de grupos" description="Crie seu primeiro clube ou entre com um código que recebeu de um amigo." action={<button className="primary-button" onClick={() => setCreating(true)}><Plus size={17} /> Criar primeiro grupo</button>} />}
   </div>
 }
 
-function GroupPage({ group, currentUserId, onBack, onLeft, onOpenMovie, onOpenProfile, notify }: { group: CineGroup; currentUserId: string; onBack: () => void; onLeft: () => Promise<void>; onOpenMovie: (movie: Movie) => void; onOpenProfile: (id: string) => void; notify: (m: string) => void }) {
+function GroupPage({ group, currentUserId, onBack, onGroupUpdated, onLeft, onOpenMovie, onOpenProfile, notify }: { group: CineGroup; currentUserId: string; onBack: () => void; onGroupUpdated: (updated: CineGroup) => void; onLeft: () => Promise<void>; onOpenMovie: (movie: Movie) => void; onOpenProfile: (id: string) => void; notify: (m: string) => void }) {
   const [members, setMembers] = useState<GroupMember[]>([])
   const [groupMovies, setGroupMovies] = useState<GroupMovie[]>([])
   const [ratings, setRatings] = useState<GroupRating[]>([])
@@ -466,6 +471,19 @@ function GroupPage({ group, currentUserId, onBack, onLeft, onOpenMovie, onOpenPr
   const [filter, setFilter] = useState<'all' | 'watchlist' | 'watched'>('all')
   const [showInvite, setShowInvite] = useState(false)
   const [error, setError] = useState('')
+
+  const [editingGroup, setEditingGroup] = useState(false)
+  const [editName, setEditName] = useState(group.name)
+  const [editDescription, setEditDescription] = useState(group.description || '')
+  const [editImageUrl, setEditImageUrl] = useState(group.image_url || '')
+  const [savingGroup, setSavingGroup] = useState(false)
+  const [uploadingCover, setUploadingCover] = useState(false)
+
+  useEffect(() => {
+    setEditName(group.name)
+    setEditDescription(group.description || '')
+    setEditImageUrl(group.image_url || '')
+  }, [group.id, group.name, group.description, group.image_url])
 
   const load = useCallback(async () => {
     setBusy(true); setError('')
@@ -497,12 +515,16 @@ function GroupPage({ group, currentUserId, onBack, onLeft, onOpenMovie, onOpenPr
       .on('postgres_changes', { event: '*', schema: 'public', table: 'group_movies', filter: `group_id=eq.${group.id}` }, () => { void load() })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'group_ratings', filter: `group_id=eq.${group.id}` }, () => { void load() })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'group_members', filter: `group_id=eq.${group.id}` }, () => { void load() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cine_groups', filter: `id=eq.${group.id}` }, payload => {
+        const next = payload.new as Partial<CineGroup> | undefined
+        if (next?.id) onGroupUpdated({ ...group, ...next })
+      })
       .subscribe()
 
     return () => {
       void db.removeChannel(channel)
     }
-  }, [group.id, load])
+  }, [group, load, onGroupUpdated])
 
   const filteredMovies = groupMovies.filter(m => filter === 'all' || m.status === filter)
   const overallAvg = ratings.length ? (ratings.reduce((sum, r) => sum + Number(r.rating), 0) / ratings.length * 2) : null
@@ -513,6 +535,53 @@ function GroupPage({ group, currentUserId, onBack, onLeft, onOpenMovie, onOpenPr
     const avg = movieRatings.length ? movieRatings.reduce((sum, r) => sum + Number(r.rating), 0) / movieRatings.length : null
     return { ...gm, ratingCount: movieRatings.length, average: avg, pending: Math.max(0, totalMembers - movieRatings.length) }
   }), [groupMovies, ratings, totalMembers])
+
+  async function uploadCover(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    if (!file.type.startsWith('image/')) { notify('Escolha uma imagem.'); return }
+    if (file.size > 15 * 1024 * 1024) { notify('A imagem precisa ter até 15 MB.'); return }
+
+    setUploadingCover(true)
+    const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg'
+    const path = `${group.id}/${crypto.randomUUID()}.${ext}`
+    const { error: uploadErr } = await db.storage.from('group-covers').upload(path, file, { contentType: file.type })
+    setUploadingCover(false)
+
+    if (uploadErr) { notify(uploadErr.message); return }
+    const { data } = db.storage.from('group-covers').getPublicUrl(path)
+    setEditImageUrl(data.publicUrl)
+    notify('Capa enviada. Clique em Salvar grupo para aplicar.')
+  }
+
+  async function saveGroupEdit(event: FormEvent) {
+    event.preventDefault()
+    const cleanName = editName.trim()
+    if (cleanName.length < 2) { notify('O nome do grupo precisa ter pelo menos 2 caracteres.'); return }
+
+    setSavingGroup(true)
+    const { data, error: saveErr } = await db
+      .from('cine_groups')
+      .update({
+        name: cleanName,
+        description: editDescription.trim() || null,
+        image_url: editImageUrl.trim() || null,
+      })
+      .eq('id', group.id)
+      .eq('owner_id', currentUserId)
+      .select()
+      .single()
+    setSavingGroup(false)
+
+    if (saveErr) { notify(saveErr.message); return }
+    if (data) {
+      const updated = { ...(data as CineGroup), role: group.role }
+      onGroupUpdated(updated)
+      setEditingGroup(false)
+      notify('Grupo atualizado!')
+    }
+  }
 
   async function copyInvite() {
     try { await navigator.clipboard.writeText(`${window.location.origin}/?convite=${group.invite_code}`); notify('Link de convite copiado!') }
@@ -540,7 +609,8 @@ function GroupPage({ group, currentUserId, onBack, onLeft, onOpenMovie, onOpenPr
     else if (!data?.length) notify('Não foi possível. Confira se o schema.sql atualizado foi executado.')
     else { notify(isOwner ? 'Grupo excluído.' : 'Você saiu do grupo.'); await onLeft() }
   }
-  return <div className="page-stack"><button className="back-link" onClick={onBack}><ArrowLeft size={16} /> Voltar aos grupos</button><section className="group-hero"><div className="group-hero-icon"><Users size={30} /></div><div className="group-hero-copy"><span className="eyebrow">CLUBE DE CINEMA</span><h1>{group.name}</h1><p>{group.description || 'Um espaço para compartilhar filmes, notas e descobertas.'}</p><div className="group-hero-meta"><span><Users size={14} /> {members.length} integrantes</span><span><Film size={14} /> {groupMovies.length} filmes</span><span><Star size={14} /> {overallAvg != null ? `${overallAvg.toFixed(1)} / 10 média coletiva` : 'Sem avaliações ainda'}</span></div></div><button className="outline-button invite-button" onClick={() => { setShowInvite(!showInvite); void copyInvite() }}><Copy size={15} /> Convidar</button></section>
+  return <div className="page-stack"><button className="back-link" onClick={onBack}><ArrowLeft size={16} /> Voltar aos grupos</button><section className="group-hero" style={group.image_url ? { backgroundImage: `linear-gradient(90deg, rgba(5,13,29,.92) 0%, rgba(5,13,29,.75) 60%, rgba(5,13,29,.45) 100%), url(${group.image_url})`, backgroundSize: 'cover', backgroundPosition: 'center' } : undefined}><div className="group-hero-icon" style={group.image_url ? { overflow: 'hidden', padding: 0 } : undefined}>{group.image_url ? <img src={group.image_url} alt={group.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Users size={30} />}</div><div className="group-hero-copy"><span className="eyebrow">CLUBE DE CINEMA</span><h1>{group.name}</h1><p>{group.description || 'Um espaço para compartilhar filmes, notas e descobertas.'}</p><div className="group-hero-meta"><span><Users size={14} /> {members.length} integrantes</span><span><Film size={14} /> {groupMovies.length} filmes</span><span><Star size={14} /> {overallAvg != null ? `${overallAvg.toFixed(1)} / 10 média coletiva` : 'Sem avaliações ainda'}</span></div></div><div className="title-actions">{isOwner && <button className="outline-button" onClick={() => setEditingGroup(v => !v)}><Settings size={15} /> Editar grupo</button>}<button className="outline-button invite-button" onClick={() => { setShowInvite(!showInvite); void copyInvite() }}><Copy size={15} /> Convidar</button></div></section>
+    {isOwner && editingGroup && <form className="inline-form-card" onSubmit={e => void saveGroupEdit(e)}><div className="inline-form-heading"><div><span className="eyebrow">CONFIGURAÇÕES DO CLUBE</span><h3>Editar grupo</h3></div><button type="button" className="icon-button" onClick={() => setEditingGroup(false)}><X size={18} /></button></div><label>Nome do grupo<input value={editName} onChange={e => setEditName(e.target.value)} minLength={2} maxLength={50} required /></label><label>Descrição <span className="muted">(opcional)</span><textarea value={editDescription} onChange={e => setEditDescription(e.target.value)} maxLength={240} placeholder="Qual é a proposta do clube?" /></label><div className="edit-avatar-row"><label className="upload-button"><Camera size={15} /> {uploadingCover ? 'Enviando capa...' : 'Escolher foto de capa'}<input type="file" accept="image/*" onChange={e => void uploadCover(e)} hidden disabled={uploadingCover} /></label>{editImageUrl && <button type="button" className="outline-button" onClick={() => setEditImageUrl('')}>Remover capa</button>}<span className="muted">Até 15 MB</span></div><button className="primary-button" disabled={savingGroup || uploadingCover}>{savingGroup ? 'Salvando...' : 'Salvar grupo'}</button></form>}
     {showInvite && <div className="invite-box"><div><b>Código de convite</b><strong>{group.invite_code}</strong><span>Compartilhe o código ou o link para seus amigos entrarem.</span></div><button className="outline-button" onClick={() => void copyInvite()}><Copy size={15} /> Copiar link</button></div>}
     {error && <div className="error-banner">{error}</div>}
     <section className="group-metrics"><div className="metric-card"><span>MÉDIA DO GRUPO</span><b>{overallAvg != null ? overallAvg.toFixed(1) : '—'}<small>/10</small></b><p>Média das notas enviadas</p></div><div className="metric-card"><span>AVALIAÇÕES</span><b>{ratings.length}</b><p>Notas registradas</p></div><div className="metric-card"><span>INTEGRANTES</span><b>{totalMembers}</b><p>Participantes do clube</p></div><div className="metric-card"><span>PENDÊNCIAS</span><b>{Math.max(0, totalPossibleRatings - ratings.length)}</b><p>Notas ainda não enviadas*</p></div></section>
