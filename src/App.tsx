@@ -508,6 +508,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   const activeChatRef = useRef<string | null>(chatUserId)
   activeChatRef.current = chatUserId
   const senderCacheRef = useRef<Map<string, string>>(new Map())
+  const readInFlightRef = useRef<Map<string, Promise<void>>>(new Map())
   const navStackRef = useRef<SavedNavState[]>([])
   const ignoringPopRef = useRef(false)
   const prevNavRef = useRef<SavedNavState>({
@@ -547,20 +548,47 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
 
   const markMessagesAsRead = useCallback(
     async (senderId: string) => {
+      if (!senderId || senderId === session.user.id) return
       clearUnreadForSender(senderId)
-      const { data, error } = await db
-        .from('direct_messages')
-        .update({ read_at: new Date().toISOString() })
-        .eq('recipient_id', session.user.id)
-        .eq('sender_id', senderId)
-        .is('read_at', null)
-        .select('id')
 
-      if (error || !data) {
-        void refreshUnread()
+      const existing = readInFlightRef.current.get(senderId)
+      if (existing) {
+        await existing
+        return
       }
+
+      const task = (async () => {
+        const readAt = new Date().toISOString()
+        const { data, error } = await db
+          .from('direct_messages')
+          .update({ read_at: readAt })
+          .eq('recipient_id', session.user.id)
+          .eq('sender_id', senderId)
+          .is('read_at', null)
+          .select('id')
+
+        if (error || !data) {
+          void refreshUnread()
+        }
+      })().finally(() => {
+        readInFlightRef.current.delete(senderId)
+      })
+
+      readInFlightRef.current.set(senderId, task)
+      await task
     },
     [session.user.id, clearUnreadForSender, refreshUnread]
+  )
+
+  const openChatWithUser = useCallback(
+    (otherId: string, attachment: Movie | null = null) => {
+      setChatAttachment(attachment)
+      setChatUserId(otherId)
+      setSocial(null)
+      setMobileMenu(false)
+      void markMessagesAsRead(otherId)
+    },
+    [markMessagesAsRead]
   )
 
   const refreshFriends = useCallback(async () => {
@@ -905,10 +933,11 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
               onlineUsers={onlineUsers}
               unreadBySender={unreadBySender}
               onOpen={setSocial}
-              onOpenChat={id => { setChatUserId(id); setSocial(null) }}
+              onOpenChat={id => openChatWithUser(id)}
               onBack={() => setSocial(social && !activeGroup ? '' : null)}
               onOpenMovie={openMovie}
               onChange={() => { void checkRequests(); void refreshFriends() }}
+              onReadMessages={markMessagesAsRead}
               notify={notify}
             />
           ) : activeGroup ? (
@@ -982,7 +1011,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           groups={groups}
           friends={friends}
           onlineUsers={onlineUsers}
-          onSendToChat={(friendId, movie) => { setChatAttachment(movie); setChatUserId(friendId); setSocial(null); setSelectedMovie(null) }}
+          onSendToChat={(friendId, movie) => openChatWithUser(friendId, movie)}
           onClose={() => setSelectedMovie(null)}
           onRefresh={refreshPersonal}
           notify={notify}
