@@ -509,6 +509,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   activeChatRef.current = chatUserId
   const senderCacheRef = useRef<Map<string, string>>(new Map())
   const readInFlightRef = useRef<Map<string, Promise<void>>>(new Map())
+  const notifiedMsgIdsRef = useRef<Set<string>>(new Set())
   const navStackRef = useRef<SavedNavState[]>([])
   const ignoringPopRef = useRef(false)
   const prevNavRef = useRef<SavedNavState>({
@@ -578,17 +579,6 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       await task
     },
     [session.user.id, clearUnreadForSender, refreshUnread]
-  )
-
-  const openChatWithUser = useCallback(
-    (otherId: string, attachment: Movie | null = null) => {
-      setChatAttachment(attachment)
-      setChatUserId(otherId)
-      setSocial(null)
-      setMobileMenu(false)
-      void markMessagesAsRead(otherId)
-    },
-    [markMessagesAsRead]
   )
 
   const refreshFriends = useCallback(async () => {
@@ -677,7 +667,19 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           void markMessagesAsRead(msg.sender_id)
           return
         }
+        setUnreadBySender(prev => ({
+          ...prev,
+          [msg.sender_id]: (prev[msg.sender_id] ?? 0) + 1,
+        }))
         void refreshUnread()
+        if (msg.id && notifiedMsgIdsRef.current.has(msg.id)) return
+        if (msg.id) {
+          notifiedMsgIdsRef.current.add(msg.id)
+          if (notifiedMsgIdsRef.current.size > 200) {
+            const first = notifiedMsgIdsRef.current.values().next().value
+            if (first) notifiedMsgIdsRef.current.delete(first)
+          }
+        }
         let senderName = senderCacheRef.current.get(msg.sender_id) ?? ''
         if (!senderName) {
           const { data } = await db.from('profiles').select('display_name,username').eq('id', msg.sender_id).maybeSingle()
@@ -704,6 +706,36 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       void db.removeChannel(channel)
     }
   }, [session.user.id, notify, refreshUnread, markMessagesAsRead])
+
+  useEffect(() => {
+    const userId = session.user.id
+    if (document.visibilityState !== 'visible' || !document.hasFocus()) return
+    if (chatUserId) {
+      void markMessagesAsRead(chatUserId)
+    } else {
+      void refreshUnread()
+    }
+  }, [chatUserId, markMessagesAsRead, refreshUnread])
+
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        setNotifPermission(Notification.permission)
+      }
+      if (activeChatRef.current) {
+        void markMessagesAsRead(activeChatRef.current)
+      } else {
+        void refreshUnread()
+      }
+    }
+    window.addEventListener('focus', onFocusOrVisible)
+    document.addEventListener('visibilitychange', onFocusOrVisible)
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible)
+      document.removeEventListener('visibilitychange', onFocusOrVisible)
+    }
+  }, [markMessagesAsRead, refreshUnread])
 
   useEffect(() => {
     const userId = session.user.id
@@ -933,11 +965,10 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
               onlineUsers={onlineUsers}
               unreadBySender={unreadBySender}
               onOpen={setSocial}
-              onOpenChat={id => openChatWithUser(id)}
+              onOpenChat={id => { clearUnreadForSender(id); setChatUserId(id); setSocial(null); void markMessagesAsRead(id) }}
               onBack={() => setSocial(social && !activeGroup ? '' : null)}
               onOpenMovie={openMovie}
               onChange={() => { void checkRequests(); void refreshFriends() }}
-              onReadMessages={markMessagesAsRead}
               notify={notify}
             />
           ) : activeGroup ? (
@@ -1011,7 +1042,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           groups={groups}
           friends={friends}
           onlineUsers={onlineUsers}
-          onSendToChat={(friendId, movie) => openChatWithUser(friendId, movie)}
+          onSendToChat={(friendId, movie) => { clearUnreadForSender(friendId); setChatAttachment(movie); setChatUserId(friendId); setSocial(null); setSelectedMovie(null); void markMessagesAsRead(friendId) }}
           onClose={() => setSelectedMovie(null)}
           onRefresh={refreshPersonal}
           notify={notify}
