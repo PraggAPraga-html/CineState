@@ -509,7 +509,8 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   activeChatRef.current = chatUserId
   const senderCacheRef = useRef>(new Map())
   const readInFlightRef = useRef>>(new Map())
-  const notifiedMsgIdsRef = useRef<Set<string>>(new Set())
+  const dmNotifiedIdsRef = useRef<Set<string>>(new Set())
+  const heartbeatRef = useRef<number | null>(null)
   const navStackRef = useRef<SavedNavState[]>([])
   const ignoringPopRef = useRef(false)
   const prevNavRef = useRef<SavedNavState>({
@@ -683,12 +684,12 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           ...prev,
           [msg.sender_id]: (prev[msg.sender_id] ?? 0) + 1,
         }))
-        if (msg.id && notifiedMsgIdsRef.current.has(msg.id)) return
+        if (msg.id && dmNotifiedIdsRef.current.has(msg.id)) return
         if (msg.id) {
-          notifiedMsgIdsRef.current.add(msg.id)
-          if (notifiedMsgIdsRef.current.size > 200) {
-            const first = notifiedMsgIdsRef.current.values().next().value
-            if (first) notifiedMsgIdsRef.current.delete(first)
+          dmNotifiedIdsRef.current.add(msg.id)
+          if (dmNotifiedIdsRef.current.size > 200) {
+            const first = dmNotifiedIdsRef.current.values().next().value
+            if (first) dmNotifiedIdsRef.current.delete(first)
           }
         }
         let senderName = senderCacheRef.current.get(msg.sender_id) ?? ''
@@ -756,7 +757,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       void db.from('profiles').update({ last_seen_at: new Date().toISOString() }).eq('id', userId)
     }
     touchLastSeen()
-    const heartbeat = window.setInterval(touchLastSeen, 60_000)
+    heartbeatRef.current = window.setInterval(touchLastSeen, 60_000)
     const presenceChannel = db.channel('presence:cinestate', { config: { presence: { key: userId } } })
     const syncOnline = () => {
       const state = presenceChannel.presenceState() as Record<string, unknown[]>
@@ -776,7 +777,10 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       })
     window.addEventListener('beforeunload', touchLastSeen)
     return () => {
-      window.clearInterval(heartbeat)
+      if (heartbeatRef.current !== null) {
+        window.clearInterval(heartbeatRef.current)
+        heartbeatRef.current = null
+      }
       window.removeEventListener('beforeunload', touchLastSeen)
       void db.removeChannel(presenceChannel)
     }
