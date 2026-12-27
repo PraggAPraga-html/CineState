@@ -581,6 +581,18 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     [session.user.id, clearUnreadForSender, refreshUnread]
   )
 
+  const openChatWithUser = useCallback(
+    (otherId: string, attachment: Movie | null = null) => {
+      clearUnreadForSender(otherId)
+      setChatAttachment(attachment)
+      setChatUserId(otherId)
+      setSocial(null)
+      setMobileMenu(false)
+      void markMessagesAsRead(otherId)
+    },
+    [clearUnreadForSender, markMessagesAsRead]
+  )
+
   const refreshFriends = useCallback(async () => {
     const { data } = await db.from('friendships').select('*').eq('status', 'accepted')
     const links = (data ?? []) as Friendship[]
@@ -708,7 +720,6 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   }, [session.user.id, notify, refreshUnread, markMessagesAsRead])
 
   useEffect(() => {
-    const userId = session.user.id
     if (document.visibilityState !== 'visible' || !document.hasFocus()) return
     if (chatUserId) {
       void markMessagesAsRead(chatUserId)
@@ -965,7 +976,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
               onlineUsers={onlineUsers}
               unreadBySender={unreadBySender}
               onOpen={setSocial}
-              onOpenChat={id => { clearUnreadForSender(id); setChatUserId(id); setSocial(null); void markMessagesAsRead(id) }}
+              onOpenChat={id => openChatWithUser(id)}
               onBack={() => setSocial(social && !activeGroup ? '' : null)}
               onOpenMovie={openMovie}
               onChange={() => { void checkRequests(); void refreshFriends() }}
@@ -1042,7 +1053,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           groups={groups}
           friends={friends}
           onlineUsers={onlineUsers}
-          onSendToChat={(friendId, movie) => { clearUnreadForSender(friendId); setChatAttachment(movie); setChatUserId(friendId); setSocial(null); setSelectedMovie(null); void markMessagesAsRead(friendId) }}
+          onSendToChat={(friendId, movie) => { setSelectedMovie(null); openChatWithUser(friendId, movie) }}
           onClose={() => setSelectedMovie(null)}
           onRefresh={refreshPersonal}
           notify={notify}
