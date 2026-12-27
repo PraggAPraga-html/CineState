@@ -57,6 +57,7 @@ import { AvatarCropper, AvatarWithPresence, FullScreenChatPage, SocialPage, type
 
 const db = supabase!
 const STORAGE_NAV_KEY = 'cinestate:nav:v1'
+const recentDmNotifications = new Map<string, number>()
 
 const tabs: { id: Tab; label: string; icon: typeof Home }[] = [
   { id: 'home', label: 'Início', icon: Home },
@@ -95,6 +96,17 @@ function writeSavedNav(next: SavedNavState) {
 function isMobileViewport(): boolean {
   if (typeof window === 'undefined') return false
   return window.matchMedia('(max-width: 820px)').matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+}
+
+function rememberDmNotification(id: string): boolean {
+  const now = Date.now()
+  if (recentDmNotifications.has(id)) return false
+  recentDmNotifications.set(id, now)
+  if (recentDmNotifications.size > 200) {
+    const oldest = recentDmNotifications.keys().next().value
+    if (oldest) recentDmNotifications.delete(oldest)
+  }
+  return true
 }
 
 function playWaterDropSound() {
@@ -509,10 +521,8 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   activeChatRef.current = chatUserId
   const senderCacheRef = useRef>(new Map())
   const readInFlightRef = useRef>>(new Map())
-  const dmNotifiedIdsRef = useRef<Set<string>>(new Set())
-  const heartbeatRef = useRef<number | null>(null)
   const navStackRef = useRef<SavedNavState[]>([])
-  const ignoringPopRef = useRef(false)
+  const skipNextPushRef = useRef(false)
   const prevNavRef = useRef<SavedNavState>({
     tab: initialNav.tab ?? 'home',
     activeGroupId: initialNav.activeGroupId ?? null,
@@ -684,14 +694,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
           ...prev,
           [msg.sender_id]: (prev[msg.sender_id] ?? 0) + 1,
         }))
-        if (msg.id && dmNotifiedIdsRef.current.has(msg.id)) return
-        if (msg.id) {
-          dmNotifiedIdsRef.current.add(msg.id)
-          if (dmNotifiedIdsRef.current.size > 200) {
-            const first = dmNotifiedIdsRef.current.values().next().value
-            if (first) dmNotifiedIdsRef.current.delete(first)
-          }
-        }
+        if (msg.id && !rememberDmNotification(msg.id)) return
         let senderName = senderCacheRef.current.get(msg.sender_id) ?? ''
         if (!senderName) {
           const { data } = await db.from('profiles').select('display_name,username').eq('id', msg.sender_id).maybeSingle()
@@ -757,7 +760,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       void db.from('profiles').update({ last_seen_at: new Date().toISOString() }).eq('id', userId)
     }
     touchLastSeen()
-    heartbeatRef.current = window.setInterval(touchLastSeen, 60_000)
+    const heartbeatTimer = window.setInterval(touchLastSeen, 60_000)
     const presenceChannel = db.channel('presence:cinestate', { config: { presence: { key: userId } } })
     const syncOnline = () => {
       const state = presenceChannel.presenceState() as Record<string, unknown[]>
@@ -777,10 +780,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       })
     window.addEventListener('beforeunload', touchLastSeen)
     return () => {
-      if (heartbeatRef.current !== null) {
-        window.clearInterval(heartbeatRef.current)
-        heartbeatRef.current = null
-      }
+      window.clearInterval(heartbeatTimer)
       window.removeEventListener('beforeunload', touchLastSeen)
       void db.removeChannel(presenceChannel)
     }
@@ -816,11 +816,11 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     const current: SavedNavState = { tab, activeGroupId: activeGroup?.id ?? null, social, chatUserId }
     const prev = prevNavRef.current
     if (prev.tab !== current.tab || prev.activeGroupId !== current.activeGroupId || prev.social !== current.social || prev.chatUserId !== current.chatUserId) {
-      if (!ignoringPopRef.current) {
+      if (!skipNextPushRef.current) {
         navStackRef.current.push(prev)
         window.history.pushState({ cineStateNav: navStackRef.current.length }, '')
       }
-      ignoringPopRef.current = false
+      skipNextPushRef.current = false
       prevNavRef.current = current
     }
   }, [tab, activeGroup?.id, social, chatUserId])
@@ -837,7 +837,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       }
       const prev = navStackRef.current.pop()
       if (prev) {
-        ignoringPopRef.current = true
+        skipNextPushRef.current = true
         setChatUserId(prev.chatUserId ?? null)
         setSocial(prev.social ?? null)
         setActiveGroup(prev.activeGroupId ? groups.find(g => g.id === prev.activeGroupId) ?? null : null)
