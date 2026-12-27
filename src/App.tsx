@@ -10,7 +10,7 @@ import { isSupabaseConfigured, supabase } from './lib/supabase'
 import { backdrop, discoverMovies, getGenres, getMovie, getMovies, today, getPersonMovies, getPopular, getTopRated, getTrending, isTmdbConfigured, poster, searchMovies, searchPeople } from './lib/tmdb'
 import type { CineGroup, GroupMember, GroupMovie, GroupRating, Movie, PersonalMovie, Profile, Tab, WatchlistMovie } from './types'
 
-import { AvatarCropper, SocialPage } from './Social'
+import { AvatarCropper, AvatarWithPresence, FullScreenChatPage, SocialPage } from './Social'
 
 const db = supabase!
 const STORAGE_NAV_KEY = 'cinestate:nav:v1'
@@ -26,6 +26,7 @@ type SavedNavState = {
   tab?: Tab
   activeGroupId?: string | null
   social?: string | null
+  chatUserId?: string | null
 }
 
 function readSavedNav(): SavedNavState {
@@ -164,6 +165,8 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   const [mobileMenu, setMobileMenu] = useState(false)
 
   const [social, setSocial] = useState<string | null>(initialNav.social ?? null)
+  const [chatUserId, setChatUserId] = useState<string | null>(initialNav.chatUserId ?? null)
+  const [onlineUsers, setOnlineUsers] = useState<Set<string>>(() => new Set([session.user.id]))
   const [pending, setPending] = useState(0)
 
   const navStackRef = useRef<SavedNavState[]>([])
@@ -172,6 +175,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     tab: initialNav.tab ?? 'home',
     activeGroupId: initialNav.activeGroupId ?? null,
     social: initialNav.social ?? null,
+    chatUserId: initialNav.chatUserId ?? null,
   })
 
   const notify = useCallback((message: string) => { setToast(message); window.setTimeout(() => setToast(''), 3200) }, [])
@@ -206,7 +210,47 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     const { count } = await db.from('friendships').select('*', { count: 'exact', head: true }).eq('addressee', session.user.id).eq('status', 'pending')
     setPending(count ?? 0)
   }, [session.user.id])
-  useEffect(() => { void checkRequests() }, [checkRequests, tab, social])
+  useEffect(() => { void checkRequests() }, [checkRequests, tab, social, chatUserId])
+
+  useEffect(() => {
+    const userId = session.user.id
+    const touchLastSeen = () => {
+      void db.from('profiles').update({ last_seen_at: new Date().toISOString() }).eq('id', userId)
+    }
+    touchLastSeen()
+    const heartbeat = window.setInterval(touchLastSeen, 60_000)
+
+    const presenceChannel = db.channel('presence:cinestate', {
+      config: { presence: { key: userId } },
+    })
+
+    const syncOnline = () => {
+      const state = presenceChannel.presenceState() as Record<string, unknown[]>
+      const next = new Set<string>(Object.keys(state))
+      next.add(userId)
+      setOnlineUsers(next)
+    }
+
+    presenceChannel
+      .on('presence', { event: 'sync' }, syncOnline)
+      .on('presence', { event: 'join' }, syncOnline)
+      .on('presence', { event: 'leave' }, syncOnline)
+      .subscribe(async status => {
+        if (status === 'SUBSCRIBED') {
+          await presenceChannel.track({ user_id: userId, online_at: new Date().toISOString() })
+          syncOnline()
+        }
+      })
+
+    const onUnload = () => { touchLastSeen() }
+    window.addEventListener('beforeunload', onUnload)
+
+    return () => {
+      window.clearInterval(heartbeat)
+      window.removeEventListener('beforeunload', onUnload)
+      void db.removeChannel(presenceChannel)
+    }
+  }, [session.user.id])
 
   useEffect(() => {
     const channel = db
@@ -224,10 +268,14 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   }, [session.user.id, refreshPersonal, checkRequests])
 
   useEffect(() => {
-    writeSavedNav({ tab, activeGroupId: activeGroup?.id ?? null, social })
-    const current: SavedNavState = { tab, activeGroupId: activeGroup?.id ?? null, social }
+    writeSavedNav({ tab, activeGroupId: activeGroup?.id ?? null, social, chatUserId })
+    const current: SavedNavState = { tab, activeGroupId: activeGroup?.id ?? null, social, chatUserId }
     const prev = prevNavRef.current
-    const changed = prev.tab !== current.tab || prev.activeGroupId !== current.activeGroupId || prev.social !== current.social
+    const changed =
+      prev.tab !== current.tab ||
+      prev.activeGroupId !== current.activeGroupId ||
+      prev.social !== current.social ||
+      prev.chatUserId !== current.chatUserId
     if (changed) {
       if (!ignoringPopRef.current) {
         navStackRef.current.push(prev)
@@ -236,7 +284,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       ignoringPopRef.current = false
       prevNavRef.current = current
     }
-  }, [tab, activeGroup?.id, social])
+  }, [tab, activeGroup?.id, social, chatUserId])
 
   useEffect(() => {
     const onPopState = () => {
@@ -251,6 +299,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       const prev = navStackRef.current.pop()
       if (prev) {
         ignoringPopRef.current = true
+        setChatUserId(prev.chatUserId ?? null)
         setSocial(prev.social ?? null)
         if (prev.activeGroupId) {
           const found = groups.find(g => g.id === prev.activeGroupId) ?? null
@@ -306,22 +355,23 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   async function updateProfile(next: Profile) { onProfileChange(next); notify('Perfil atualizado!') }
   async function signOut() { window.sessionStorage.removeItem(STORAGE_NAV_KEY); await db.auth.signOut() }
 
-  const navTo = (next: Tab) => { setTab(next); setActiveGroup(null); setSocial(null); setMobileMenu(false) }
+  const navTo = (next: Tab) => { setTab(next); setActiveGroup(null); setSocial(null); setChatUserId(null); setMobileMenu(false) }
+  const breadcrumbLabel = chatUserId ? 'Chat' : activeGroup ? activeGroup.name : tabs.find(t => t.id === tab)?.label
   return <div className="app-shell">
     <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`}>
       <div className="sidebar-brand"><Brand /></div>
       <div className="side-label">MENU PRINCIPAL</div>
-      <nav className="side-nav">{tabs.map(item => <button key={item.id} className={tab === item.id && !activeGroup ? 'nav-item active' : 'nav-item'} onClick={() => navTo(item.id)}><item.icon size={18} /><span>{item.label}</span>{item.id === 'groups' && groups.length > 0 && <small>{groups.length}</small>}</button>)}</nav>
-      <div className="sidebar-bottom"><div className="mini-profile"><Avatar profile={profile} size="sm" /><div className="mini-profile-text"><b>{profile.display_name}</b><span>@{profile.username}</span></div><button className="icon-button tiny" title="Sair" onClick={() => void signOut()}><LogOut size={16} /></button></div><div className="sidebar-version">CINESTATE <span>•</span> SEU DIÁRIO DE CINEMA</div></div>
+      <nav className="side-nav">{tabs.map(item => <button key={item.id} className={tab === item.id && !activeGroup && !chatUserId ? 'nav-item active' : 'nav-item'} onClick={() => navTo(item.id)}><item.icon size={18} /><span>{item.label}</span>{item.id === 'groups' && groups.length > 0 && <small>{groups.length}</small>}</button>)}</nav>
+      <div className="sidebar-bottom"><div className="mini-profile"><Avatar profile={profile} size="sm" online={onlineUsers.has(profile.id)} /><div className="mini-profile-text"><b>{profile.display_name}</b><span>@{profile.username}</span></div><button className="icon-button tiny" title="Sair" onClick={() => void signOut()}><LogOut size={16} /></button></div><div className="sidebar-version">CINESTATE <span>•</span> SEU DIÁRIO DE CINEMA</div></div>
     </aside>
     {mobileMenu && <div className="sidebar-overlay" onClick={() => setMobileMenu(false)} />}
     <main className="main-area">
-      <header className="topbar"><button className="icon-button mobile-menu-button" onClick={() => setMobileMenu(!mobileMenu)}><Menu size={20} /></button><div className="breadcrumb"><span>Seu espaço</span><b>/</b><strong>{activeGroup ? activeGroup.name : tabs.find(t => t.id === tab)?.label}</strong></div><div className="topbar-right"><span className="topbar-date">SEU UNIVERSO, NO SEU RITMO</span><button className="outline-button" onClick={() => setSocial('')}><Users size={15} /> Amigos{pending > 0 ? ` (${pending})` : ''}</button><button className="top-avatar" onClick={() => navTo('profile')} title="Abrir perfil"><Avatar profile={profile} size="sm" /></button></div></header>
+      <header className="topbar"><button className="icon-button mobile-menu-button" onClick={() => setMobileMenu(!mobileMenu)}><Menu size={20} /></button><div className="breadcrumb"><span>Seu espaço</span><b>/</b><strong>{breadcrumbLabel}</strong></div><div className="topbar-right"><span className="topbar-date">SEU UNIVERSO, NO SEU RITMO</span><button className="outline-button" onClick={() => { setChatUserId(null); setSocial('') }}><Users size={15} /> Amigos{pending > 0 ? ` (${pending})` : ''}</button><button className="top-avatar" onClick={() => navTo('profile')} title="Abrir perfil"><Avatar profile={profile} size="sm" online={onlineUsers.has(profile.id)} /></button></div></header>
       <div className="page-content">
-        {social !== null ? <SocialPage userId={social} me={session.user.id} onOpen={setSocial} onBack={() => setSocial(social && !activeGroup ? '' : null)} onOpenMovie={openMovie} onChange={() => void checkRequests()} notify={notify} /> : activeGroup ? <GroupPage group={activeGroup} currentUserId={session.user.id} onBack={() => setActiveGroup(null)} onGroupUpdated={handleGroupUpdated} onLeft={async () => { setActiveGroup(null); await refreshPersonal() }} onOpenMovie={openMovie} onOpenProfile={setSocial} notify={notify} /> : tab === 'home' ? <HomePage profile={profile} trending={trending} popular={popular} topRated={topRated} watchedCount={watched.length} groupCount={groups.length} onOpenMovie={openMovie} onExplore={() => navTo('explore')} onGroups={() => navTo('groups')} loading={loadingData} /> : tab === 'explore' ? <ExplorePage onOpenMovie={openMovie} /> : tab === 'lists' ? <ListsPage watched={watched} watchlist={watchlist} onOpenMovie={openMovie} /> : tab === 'groups' ? <GroupsPage groups={groups} onOpenGroup={setActiveGroup} onRefresh={refreshPersonal} notify={notify} /> : <ProfilePage profile={profile} watched={watched} watchlist={watchlist} groups={groups} onSave={updateProfile} onOpenMovie={openMovie} onRefresh={refreshPersonal} notify={notify} />}
+        {chatUserId ? <FullScreenChatPage me={session.user.id} otherId={chatUserId} onlineUsers={onlineUsers} onBack={() => { const prev = chatUserId; setChatUserId(null); setSocial(prev) }} onOpenMovie={openMovie} notify={notify} /> : social !== null ? <SocialPage userId={social} me={session.user.id} onlineUsers={onlineUsers} onOpen={setSocial} onOpenChat={id => { setChatUserId(id); setSocial(null) }} onBack={() => setSocial(social && !activeGroup ? '' : null)} onOpenMovie={openMovie} onChange={() => void checkRequests()} notify={notify} /> : activeGroup ? <GroupPage group={activeGroup} currentUserId={session.user.id} onlineUsers={onlineUsers} onBack={() => setActiveGroup(null)} onGroupUpdated={handleGroupUpdated} onLeft={async () => { setActiveGroup(null); await refreshPersonal() }} onOpenMovie={openMovie} onOpenProfile={setSocial} notify={notify} /> : tab === 'home' ? <HomePage profile={profile} trending={trending} popular={popular} topRated={topRated} watchedCount={watched.length} groupCount={groups.length} onOpenMovie={openMovie} onExplore={() => navTo('explore')} onGroups={() => navTo('groups')} loading={loadingData} /> : tab === 'explore' ? <ExplorePage onOpenMovie={openMovie} /> : tab === 'lists' ? <ListsPage watched={watched} watchlist={watchlist} onOpenMovie={openMovie} /> : tab === 'groups' ? <GroupsPage groups={groups} onOpenGroup={setActiveGroup} onRefresh={refreshPersonal} notify={notify} /> : <ProfilePage profile={profile} watched={watched} watchlist={watchlist} groups={groups} onlineUsers={onlineUsers} onSave={updateProfile} onOpenMovie={openMovie} onRefresh={refreshPersonal} notify={notify} />}
       </div>
       <footer className="tmdb-attribution">Este produto utiliza a API do TMDB, mas não é endossado nem certificado pelo TMDB. <a href="https://www.themoviedb.org/" target="_blank" rel="noreferrer">The Movie Database</a>.</footer>
-      <nav className="mobile-nav">{tabs.map(item => <button key={item.id} className={tab === item.id && !activeGroup ? 'mobile-nav-item active' : 'mobile-nav-item'} onClick={() => navTo(item.id)}><item.icon size={19} /><span>{item.label}</span></button>)}</nav>
+      <nav className="mobile-nav">{tabs.map(item => <button key={item.id} className={tab === item.id && !activeGroup && !chatUserId ? 'mobile-nav-item active' : 'mobile-nav-item'} onClick={() => navTo(item.id)}><item.icon size={19} /><span>{item.label}</span></button>)}</nav>
     </main>
     {selectedMovie && <MovieModal movie={selectedMovie} userId={session.user.id} watched={watched.some(m => m.tmdb_id === selectedMovie.id)} watchlisted={watchlist.some(m => m.tmdb_id === selectedMovie.id)} groups={groups} onClose={() => setSelectedMovie(null)} onRefresh={refreshPersonal} notify={notify} />}
     {movieBusy && <div className="loading-pill"><LoaderCircle className="spin" size={15} /> Carregando filme...</div>}
@@ -329,9 +379,8 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   </div>
 }
 
-function Avatar({ profile, size = 'md' }: { profile?: Partial<Profile> | null; size?: 'sm' | 'md' | 'lg' }) {
-  const initials = (profile?.display_name || profile?.username || 'C').slice(0, 1).toUpperCase()
-  return <div className={`avatar avatar-${size}`}>{profile?.avatar_url ? <img src={profile.avatar_url} alt={profile.display_name || 'Avatar'} /> : <span>{initials}</span>}</div>
+function Avatar({ profile, size = 'md', online = false }: { profile?: Partial<Profile> | null; size?: 'sm' | 'md' | 'lg'; online?: boolean }) {
+  return <AvatarWithPresence profile={profile} size={size} online={online} />
 }
 
 function HomePage({ profile, trending, popular, topRated, watchedCount, groupCount, onOpenMovie, onExplore, onGroups, loading }: {
@@ -462,7 +511,7 @@ function GroupsPage({ groups, onOpenGroup, onRefresh, notify }: { groups: CineGr
   </div>
 }
 
-function GroupPage({ group, currentUserId, onBack, onGroupUpdated, onLeft, onOpenMovie, onOpenProfile, notify }: { group: CineGroup; currentUserId: string; onBack: () => void; onGroupUpdated: (updated: CineGroup) => void; onLeft: () => Promise<void>; onOpenMovie: (movie: Movie) => void; onOpenProfile: (id: string) => void; notify: (m: string) => void }) {
+function GroupPage({ group, currentUserId, onlineUsers, onBack, onGroupUpdated, onLeft, onOpenMovie, onOpenProfile, notify }: { group: CineGroup; currentUserId: string; onlineUsers: Set<string>; onBack: () => void; onGroupUpdated: (updated: CineGroup) => void; onLeft: () => Promise<void>; onOpenMovie: (movie: Movie) => void; onOpenProfile: (id: string) => void; notify: (m: string) => void }) {
   const [members, setMembers] = useState<GroupMember[]>([])
   const [groupMovies, setGroupMovies] = useState<GroupMovie[]>([])
   const [ratings, setRatings] = useState<GroupRating[]>([])
@@ -510,6 +559,9 @@ function GroupPage({ group, currentUserId, onBack, onGroupUpdated, onLeft, onOpe
   }, [group.id])
   useEffect(() => { void load() }, [load])
 
+  const groupRef = useRef(group)
+  groupRef.current = group
+
   useEffect(() => {
     const channel = db
       .channel(`realtime:group:${group.id}`)
@@ -518,14 +570,14 @@ function GroupPage({ group, currentUserId, onBack, onGroupUpdated, onLeft, onOpe
       .on('postgres_changes', { event: '*', schema: 'public', table: 'group_members', filter: `group_id=eq.${group.id}` }, () => { void load() })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'cine_groups', filter: `id=eq.${group.id}` }, payload => {
         const next = payload.new as Partial<CineGroup> | undefined
-        if (next?.id) onGroupUpdated({ ...group, ...next })
+        if (next?.id) onGroupUpdated({ ...groupRef.current, ...next })
       })
       .subscribe()
 
     return () => {
       void db.removeChannel(channel)
     }
-  }, [group, load, onGroupUpdated])
+  }, [group.id, load, onGroupUpdated])
 
   const filteredMovies = groupMovies.filter(m => filter === 'all' || m.status === filter)
   const overallAvg = ratings.length ? (ratings.reduce((sum, r) => sum + Number(r.rating), 0) / ratings.length * 2) : null
@@ -618,7 +670,7 @@ function GroupPage({ group, currentUserId, onBack, onGroupUpdated, onLeft, onOpe
     <section className="group-metrics"><div className="metric-card"><span>MÉDIA DO GRUPO</span><b>{overallAvg != null ? overallAvg.toFixed(1) : '—'}<small>/10</small></b><p>Média das notas enviadas</p></div><div className="metric-card"><span>AVALIAÇÕES</span><b>{ratings.length}</b><p>Notas registradas</p></div><div className="metric-card"><span>INTEGRANTES</span><b>{totalMembers}</b><p>Participantes do clube</p></div><div className="metric-card"><span>PENDÊNCIAS</span><b>{Math.max(0, totalPossibleRatings - ratings.length)}</b><p>Notas ainda não enviadas*</p></div></section>
     <section className="section-block"><div className="section-heading"><div><h2>Estante do grupo</h2><p>Filmes sugeridos e sessões compartilhadas.</p></div><div className="segmented-filter"><button className={filter === 'all' ? 'selected' : ''} onClick={() => setFilter('all')}>Todos</button><button className={filter === 'watchlist' ? 'selected' : ''} onClick={() => setFilter('watchlist')}>Quero assistir</button><button className={filter === 'watched' ? 'selected' : ''} onClick={() => setFilter('watched')}>Assistidos</button></div></div>
     {busy && !groupMovies.length ? <div className="center-loading"><LoaderCircle className="spin" /> Carregando estante...</div> : filteredMovies.length ? <div className="movie-grid">{filteredMovies.map(item => { const movie = movieDetails.find(m => m.id === item.tmdb_id); const stats = groupRatingStats.find(s => s.tmdb_id === item.tmdb_id); return movie ? <div className="movie-grid-item" key={item.tmdb_id}><MovieCard movie={movie} onClick={() => onOpenMovie(movie)} /><div className="group-movie-meta"><span>{item.status === 'watched' ? <><Check size={12} /> Assistido</> : <><Bookmark size={12} /> Na lista</>}</span><span>{stats ? <><Star size={12} fill="currentColor" /> {stats.average != null ? `${(stats.average * 2).toFixed(1)} / 10` : '—'} · {stats.ratingCount}/{members.length} notas · {stats.pending} pendentes</> : 'Sem avaliações'}</span></div><div className="suggested-by">Sugerido por {members.find(m => m.user_id === item.added_by)?.profile?.display_name || 'integrante'}</div><div className="group-card-actions" style={{ flexWrap: 'wrap' }}><select aria-label="Status do filme" style={{ flex: '1 0 100%', width: '100%', minWidth: 0, padding: '8px', borderRadius: 9, background: '#0b1a33', color: '#eef2fa', border: '1px solid rgba(244,200,75,.35)' }} value={item.status} onChange={e => void changeStatus(item, e.target.value as GroupMovie['status'])}><option value="watchlist">Quero assistir</option><option value="watched">Assistidos</option></select><button onClick={() => void removeMovie(item)}>Remover</button></div><GroupRatingEditor groupId={group.id} movieId={item.tmdb_id} currentUserId={currentUserId} ratings={ratings.filter(r => r.tmdb_id === item.tmdb_id)} members={members} onSaved={load} notify={notify} /></div> : null })}</div> : <EmptyState icon={Film} title="A estante ainda está vazia" description="Abra um filme no catálogo e adicione-o a este grupo." />}</section>
-    <section className="section-block"><div className="section-heading"><div><h2>Integrantes</h2><p>Notas individuais não são compartilhadas fora deste grupo.</p></div></div><div className="members-row">{members.map(member => <button className="member-pill" style={{ color: 'inherit', textAlign: 'left' }} key={member.user_id} onClick={() => onOpenProfile(member.user_id)}><Avatar profile={member.profile} size="sm" /><div><b>{member.profile?.display_name || 'Cinéfilo'}</b><span>@{member.profile?.username || 'membro'} {member.user_id === currentUserId ? '• você' : ''}</span></div>{member.role === 'owner' && <span className="owner-chip">CRIADOR</span>}</button>)}</div></section>
+    <section className="section-block"><div className="section-heading"><div><h2>Integrantes</h2><p>Notas individuais não são compartilhadas fora deste grupo.</p></div></div><div className="members-row">{members.map(member => <button className="member-pill" style={{ color: 'inherit', textAlign: 'left' }} key={member.user_id} onClick={() => onOpenProfile(member.user_id)}><Avatar profile={member.profile} size="sm" online={onlineUsers.has(member.user_id)} /><div><b>{member.profile?.display_name || 'Cinéfilo'}</b><span>@{member.profile?.username || 'membro'} {member.user_id === currentUserId ? '• você' : ''}</span></div>{member.role === 'owner' && <span className="owner-chip">CRIADOR</span>}</button>)}</div></section>
     <GroupStats groupMovies={groupMovies} ratings={ratings} members={members} movieDetails={movieDetails} />
     <button className="outline-button" onClick={() => void leaveOrDelete()}><LogOut size={15} /> {isOwner ? 'Excluir grupo' : 'Sair do grupo'}</button>
     {showSurprise && <SurpriseMovieModal groupId={group.id} groupName={group.name} currentUserId={currentUserId} existingIds={existingMovieIds} onAdded={load} onClose={() => setShowSurprise(false)} notify={notify} />}
@@ -909,7 +961,7 @@ function GroupStats({ groupMovies, ratings, members, movieDetails }: { groupMovi
 }
 function TrophyIcon() { return <Star size={14} fill="currentColor" /> }
 
-function ProfilePage({ profile, watched, watchlist, groups, onSave, onOpenMovie, onRefresh, notify }: { profile: Profile; watched: PersonalMovie[]; watchlist: WatchlistMovie[]; groups: CineGroup[]; onSave: (p: Profile) => void; onOpenMovie: (m: Movie) => void; onRefresh: () => Promise<void>; notify: (m: string) => void }) {
+function ProfilePage({ profile, watched, watchlist, groups, onlineUsers, onSave, onOpenMovie, onRefresh, notify }: { profile: Profile; watched: PersonalMovie[]; watchlist: WatchlistMovie[]; groups: CineGroup[]; onlineUsers: Set<string>; onSave: (p: Profile) => void; onOpenMovie: (m: Movie) => void; onRefresh: () => Promise<void>; notify: (m: string) => void }) {
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState(profile.display_name)
   const [username, setUsername] = useState(profile.username)
@@ -951,9 +1003,9 @@ function ProfilePage({ profile, watched, watchlist, groups, onSave, onOpenMovie,
   }
   const average = watched.filter(m => m.personal_rating !== null).length ? watched.reduce((sum, m) => sum + (m.personal_rating ?? 0), 0) / watched.filter(m => m.personal_rating !== null).length : null
   return <div className="page-stack"><PageTitle eyebrow="SUA IDENTIDADE CINÉFILA" title="Meu perfil" subtitle="Seu histórico, suas opiniões e sua assinatura no universo do cinema." action={<button className="outline-button" onClick={() => setEditing(!editing)}><Settings size={16} /> Editar perfil</button>} />
-    <section className="profile-hero"><Avatar profile={profile} size="lg" /><div className="profile-hero-info"><h2>{profile.display_name}</h2><span>@{profile.username}</span><p>{profile.bio || 'Ainda não escreveu uma bio.'}</p></div><div className="profile-total"><b>{watched.length}</b><span>FILMES ASSISTIDOS</span></div></section>
+    <section className="profile-hero"><Avatar profile={profile} size="lg" online={onlineUsers.has(profile.id)} /><div className="profile-hero-info"><h2>{profile.display_name}</h2><span>@{profile.username}</span><p>{profile.bio || 'Ainda não escreveu uma bio.'}</p></div><div className="profile-total"><b>{watched.length}</b><span>FILMES ASSISTIDOS</span></div></section>
     {cropFile && <AvatarCropper file={cropFile} onDone={blob => void saveAvatar(blob)} onCancel={() => setCropFile(null)} />}
-    {editing && <form className="profile-edit-card" onSubmit={e => void save(e)}><div className="inline-form-heading"><h3>Editar perfil</h3><button type="button" className="icon-button" onClick={() => setEditing(false)}><X size={18} /></button></div><div className="edit-avatar-row"><Avatar profile={{ ...profile, avatar_url: avatar }} size="md" /><label className="upload-button"><Camera size={15} /> Enviar foto<input type="file" accept="image/*" onChange={uploadAvatar} hidden /></label><span className="muted">Até 15 MB</span></div><label>Nome de exibição<input value={name} onChange={e => setName(e.target.value)} maxLength={40} required /></label><label>Username<input value={username} onChange={e => setUsername(e.target.value.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 20))} minLength={3} maxLength={20} required /></label><label>Biografia<textarea value={bio} onChange={e => setBio(e.target.value)} maxLength={180} /></label><button className="primary-button" disabled={busy}>{busy ? <LoaderCircle className="spin" size={16} /> : 'Salvar alterações'}</button></form>}
+    {editing && <form className="profile-edit-card" onSubmit={e => void save(e)}><div className="inline-form-heading"><h3>Editar perfil</h3><button type="button" className="icon-button" onClick={() => setEditing(false)}><X size={18} /></button></div><div className="edit-avatar-row"><Avatar profile={{ ...profile, avatar_url: avatar }} size="md" online={onlineUsers.has(profile.id)} /><label className="upload-button"><Camera size={15} /> Enviar foto<input type="file" accept="image/*" onChange={uploadAvatar} hidden /></label><span className="muted">Até 15 MB</span></div><label>Nome de exibição<input value={name} onChange={e => setName(e.target.value)} maxLength={40} required /></label><label>Username<input value={username} onChange={e => setUsername(e.target.value.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 20))} minLength={3} maxLength={20} required /></label><label>Biografia<textarea value={bio} onChange={e => setBio(e.target.value)} maxLength={180} /></label><button className="primary-button" disabled={busy}>{busy ? <LoaderCircle className="spin" size={16} /> : 'Salvar alterações'}</button></form>}
     <section className="profile-stats-grid"><div className="profile-stat"><Film size={18} /><b>{watched.length}</b><span>Assistidos</span></div><div className="profile-stat"><Bookmark size={18} /><b>{watchlist.length}</b><span>Na lista</span></div><div className="profile-stat"><Star size={18} /><b>{average !== null ? average.toFixed(1) : '—'}</b><span>Média pessoal / 5</span></div><div className="profile-stat"><Heart size={18} /><b>{watched.filter(m => m.is_favorite).length}</b><span>Favoritos</span></div><div className="profile-stat"><Users size={18} /><b>{groups.length}</b><span>Grupos</span></div></section>
     <MovieRow title="Assistidos recentemente" subtitle="Os capítulos mais novos do seu diário" movies={recent} onOpenMovie={onOpenMovie} />
     <MovieRow title="Seus favoritos" subtitle="Filmes que você marcou com carinho" movies={activityMovies.filter(movie => watched.find(w => w.tmdb_id === movie.id)?.is_favorite)} onOpenMovie={onOpenMovie} />
