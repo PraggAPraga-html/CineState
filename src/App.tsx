@@ -178,6 +178,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   })
 
   const notify = useCallback((message: string) => { setToast(message); window.setTimeout(() => setToast(''), 3200) }, [])
+  const [aboutOpen, setAboutOpen] = useState(false)
   const [unread, setUnread] = useState<Record<string, number>>({})
   const chatRef = useRef(chat)
   chatRef.current = chat
@@ -356,9 +357,10 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       <div className="sidebar-brand"><Brand /></div>
       <div className="side-label">MENU PRINCIPAL</div>
       <nav className="side-nav">{tabs.map(item => <button key={item.id} className={tab === item.id && !activeGroup ? 'nav-item active' : 'nav-item'} onClick={() => navTo(item.id)}><item.icon size={18} /><span>{item.label}</span>{item.id === 'groups' && groups.length > 0 && <small>{groups.length}</small>}</button>)}</nav>
-      <div className="sidebar-bottom"><div className="mini-profile"><Avatar profile={profile} size="sm" /><div className="mini-profile-text"><b>{profile.display_name}</b><span>@{profile.username}</span></div><button className="icon-button tiny" title="Sair" onClick={() => void signOut()}><LogOut size={16} /></button></div><div className="sidebar-version">CINESTATE <span>•</span> SEU DIÁRIO DE CINEMA</div></div>
+      <div className="sidebar-bottom"><button type="button" className="outline-button" style={{ width: '100%', marginBottom: 12 }} onClick={() => { setMobileMenu(false); setAboutOpen(true) }}><CircleHelp size={16} /> Sobre este site</button><div className="mini-profile"><Avatar profile={profile} size="sm" /><div className="mini-profile-text"><b>{profile.display_name}</b><span>@{profile.username}</span></div><button className="icon-button tiny" title="Sair" onClick={() => void signOut()}><LogOut size={16} /></button></div><div className="sidebar-version">CINESTATE <span>•</span> SEU DIÁRIO DE CINEMA</div></div>
     </aside>
-    {mobileMenu && <div className="sidebar-overlay" onClick={() => setMobileMenu(false)} />}
+    {aboutOpen && <AboutPage onClose={() => setAboutOpen(false)} />}
+      {mobileMenu && <div className="sidebar-overlay" onClick={() => setMobileMenu(false)} />}
     <main className="main-area">
       <header className="topbar"><button className="icon-button mobile-menu-button" onClick={() => setMobileMenu(!mobileMenu)}><Menu size={20} /></button><div className="breadcrumb"><span>Seu espaço</span><b>/</b><strong>{chat ? 'Chat' : activeGroup ? activeGroup.name : tabs.find(t => t.id === tab)?.label}</strong></div><div className="topbar-right"><span className="topbar-date">SEU UNIVERSO, NO SEU RITMO</span><button className="outline-button" onClick={() => { setChat(null); setSocial('') }}><Users size={15} /> Amigos{pending > 0 ? ` (${pending})` : ''}<UnreadBadge count={totalUnread} /></button><button className="top-avatar" onClick={() => navTo('profile')} title="Abrir perfil"><Avatar profile={profile} size="sm" /></button></div></header>
       <div className="page-content">
@@ -1046,6 +1048,26 @@ function ProfileShelf({ watched, watchlist, onOpenMovie }: { watched: PersonalMo
   </section>
 }
 
+// Página "Sobre este site"
+function AboutPage({ onClose }: { onClose: () => void }) {
+  const sections = [
+    { title: 'O que dá para fazer', text: 'Listas de assistidos e “quero assistir”, notas por estrelas, grupos com nota consensual e chat com recomendação de filmes.' },
+    { title: 'Como foi feito', text: 'React, TypeScript e Vite. Código no GitHub, publicação pela Cloudflare, contas e dados no Supabase.' },
+    { title: 'Créditos', text: 'Criado por @Pragg\nDados e imagens dos filmes: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.' },
+    { title: 'Privacidade', text: 'Outros usuários podem ver seu perfil, suas listas e avaliações e quando você esteve online. Notas consensuais mostram o nome e a imagem do grupo.' },
+  ]
+  return <div role="dialog" aria-label="Sobre o CineState" style={{ position: 'fixed', inset: 0, zIndex: 60, overflowY: 'auto', background: '#071225', padding: '24px 18px 40px' }}>
+    <div className="page-stack" style={{ maxWidth: 640, margin: '0 auto' }}>
+      <button type="button" className="back-link" onClick={onClose}>← Voltar</button>
+      <div><h1>Sobre o CineState</h1><p className="muted">Um diário de cinema para registrar filmes, avaliar, conversar com amigos e criar clubes.</p></div>
+      {sections.map(section => <section key={section.title} style={{ padding: 16, borderRadius: 13, background: 'var(--panel)', border: '1px solid var(--border)' }}>
+        <h3 style={{ margin: '0 0 8px', color: 'var(--yellow)' }}>{section.title}</h3>
+        <p style={{ margin: 0, lineHeight: 1.7, whiteSpace: 'pre-line' }}>{section.text}</p>
+      </section>)}
+    </div>
+  </div>
+}
+
 function ProfilePage({ profile, watched, watchlist, groups, onSave, onOpenMovie, onRefresh, notify }: { profile: Profile; watched: PersonalMovie[]; watchlist: WatchlistMovie[]; groups: CineGroup[]; onSave: (p: Profile) => void; onOpenMovie: (m: Movie) => void; onRefresh: () => Promise<void>; notify: (m: string) => void }) {
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState(profile.display_name)
@@ -1273,5 +1295,4 @@ function EmptyState({ icon: Icon, title, description, action }: { icon: typeof F
 }
 
 export default App
-
 
