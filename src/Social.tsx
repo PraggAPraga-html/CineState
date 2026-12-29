@@ -488,6 +488,8 @@ export function ChatPage({
     if (error) {
       notify(error.message)
     } else if (data) {
+      // avisa o celular de quem recebeu (edições não notificam)
+      if (!editing) void db.functions.invoke('push', { body: { action: 'send', messageId: (data as DirectMessage).id } })
       addMessages([data as DirectMessage])
       setText('')
       setReplyTo(null)
