@@ -965,6 +965,47 @@ function GroupStats({ groupMovies, ratings, members, movieDetails }: { groupMovi
 }
 function TrophyIcon() { return <Star size={14} fill="currentColor" /> }
 
+// Abas do próprio perfil: assistidos, quero assistir e avaliações
+function ProfileShelf({ watched, watchlist, onOpenMovie }: { watched: PersonalMovie[]; watchlist: WatchlistMovie[]; onOpenMovie: (m: Movie) => void }) {
+  const [tab, setTab] = useState<'watched' | 'watchlist' | 'reviews'>('watched')
+  const [movies, setMovies] = useState<Movie[]>([])
+  const idsKey = [...new Set([...watched, ...watchlist].map(item => item.tmdb_id))].join(',')
+
+  useEffect(() => {
+    let alive = true
+    if (!idsKey || !isTmdbConfigured) return
+    getMovies(idsKey.split(',').map(Number)).then(found => { if (alive) setMovies(found) }).catch(() => {})
+    return () => { alive = false }
+  }, [idsKey])
+
+  const movieById = (id: number): Movie => movies.find(m => m.id === id) ?? { id, title: `Filme #${id}`, poster_path: null, backdrop_path: null }
+  const evaluated = watched.filter(item => item.personal_rating != null || Boolean(item.review?.trim()))
+  const items = tab === 'watched' ? watched : watchlist
+
+  return <section className="section-block">
+    <div className="section-heading"><div><h2>Sua estante</h2><p>Todos os seus filmes, notas e opiniões.</p></div></div>
+    <div className="segmented-filter" style={{ flexWrap: 'wrap', marginBottom: 14 }}>
+      <button type="button" className={tab === 'watched' ? 'selected' : ''} onClick={() => setTab('watched')}>Assistidos ({watched.length})</button>
+      <button type="button" className={tab === 'watchlist' ? 'selected' : ''} onClick={() => setTab('watchlist')}>Quero assistir ({watchlist.length})</button>
+      <button type="button" className={tab === 'reviews' ? 'selected' : ''} onClick={() => setTab('reviews')}>Avaliações ({evaluated.length})</button>
+    </div>
+    {tab === 'reviews'
+      ? evaluated.length ? <div className="review-list">{evaluated.map(item => <article className="review-card" key={item.tmdb_id}>
+          <div><b>{movieById(item.tmdb_id).title}</b><span>{item.watched_at}{item.personal_rating != null ? ` · ★ ${Number(item.personal_rating).toFixed(1)} / 5` : ''}</span></div>
+          <p>{item.review?.trim() || 'Nota registrada, sem crítica escrita.'}</p>
+          <button type="button" className="outline-button" onClick={() => onOpenMovie(movieById(item.tmdb_id))}>Ver filme</button>
+        </article>)}</div> : <p className="muted">Você ainda não tem avaliações.</p>
+      : items.length ? <div className="movie-grid">{items.map(item => {
+          const movie = movieById(item.tmdb_id)
+          const image = poster(movie.poster_path)
+          return <button type="button" key={item.tmdb_id} className="movie-card" style={{ textAlign: 'left' }} onClick={() => onOpenMovie(movie)}>
+            <div className="poster-wrap">{image ? <img src={image} alt={movie.title} loading="lazy" /> : <div className="poster-fallback"><span>{movie.title}</span></div>}</div>
+            <b>{movie.title}</b>
+          </button>
+        })}</div> : <p className="muted">{tab === 'watched' ? 'Nenhum filme assistido ainda.' : 'Nenhum filme na lista Quero assistir.'}</p>}
+  </section>
+}
+
 function ProfilePage({ profile, watched, watchlist, groups, onSave, onOpenMovie, onRefresh, notify }: { profile: Profile; watched: PersonalMovie[]; watchlist: WatchlistMovie[]; groups: CineGroup[]; onSave: (p: Profile) => void; onOpenMovie: (m: Movie) => void; onRefresh: () => Promise<void>; notify: (m: string) => void }) {
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState(profile.display_name)
@@ -1013,7 +1054,7 @@ function ProfilePage({ profile, watched, watchlist, groups, onSave, onOpenMovie,
     <section className="profile-stats-grid"><div className="profile-stat"><Film size={18} /><b>{watched.length}</b><span>Assistidos</span></div><div className="profile-stat"><Bookmark size={18} /><b>{watchlist.length}</b><span>Na lista</span></div><div className="profile-stat"><Star size={18} /><b>{average !== null ? average.toFixed(1) : '—'}</b><span>Média pessoal / 5</span></div><div className="profile-stat"><Heart size={18} /><b>{watched.filter(m => m.is_favorite).length}</b><span>Favoritos</span></div><div className="profile-stat"><Users size={18} /><b>{groups.length}</b><span>Grupos</span></div></section>
     <MovieRow title="Assistidos recentemente" subtitle="Os capítulos mais novos do seu diário" movies={recent} onOpenMovie={onOpenMovie} />
     <MovieRow title="Seus favoritos" subtitle="Filmes que você marcou com carinho" movies={activityMovies.filter(movie => watched.find(w => w.tmdb_id === movie.id)?.is_favorite)} onOpenMovie={onOpenMovie} />
-    <section className="section-block"><div className="section-heading"><div><h2>Suas críticas</h2><p>Opiniões registradas no seu diário pessoal.</p></div><span className="section-count">{watched.filter(m => m.review?.trim()).length} críticas</span></div>{watched.some(m => m.review?.trim()) ? <div className="review-list">{watched.filter(m => m.review?.trim()).slice(0, 8).map(row => <article className="review-card" key={row.tmdb_id}><div><b>{activityMovies.find(m => m.id === row.tmdb_id)?.title || `Filme #${row.tmdb_id}`}</b><span>{row.watched_at}{row.personal_rating != null ? ` · ${row.personal_rating.toFixed(1)} / 5` : ''}</span></div><p>{row.review}</p></article>)}</div> : <div className="muted">Você ainda não escreveu críticas.</div>}</section>
+    <ProfileShelf watched={watched} watchlist={watchlist} onOpenMovie={onOpenMovie} />
     <section className="section-block"><div className="section-heading"><div><h2>Seus clubes</h2><p>Grupos dos quais você participa.</p></div></div>{groups.length ? <div className="profile-groups">{groups.map(g => <div className="profile-group-chip" key={g.id}><Users size={15} /><span>{g.name}</span><small>{g.role === 'owner' ? 'CRIADOR' : 'MEMBRO'}</small></div>)}</div> : <div className="muted">Você ainda não participa de grupos.</div>}</section>
   </div>
 }
