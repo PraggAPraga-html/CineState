@@ -153,7 +153,7 @@ export function UnreadBadge({ count }: { count: number }) {
       aria-label={`${count} mensagens não lidas`}
       style={{
         display: 'inline-grid', placeItems: 'center', minWidth: 18, height: 18, padding: '0 5px', borderRadius: 9,
-        background: '#f4c84b', color: '#10203a', fontSize: 11, fontWeight: 800,
+        background: '#f4c84b', color: '#10203a', fontSize: 11, fontWeight: 800, border: '1px solid #10203a',
       }}
     >
       {count > 99 ? '99+' : count}
@@ -945,9 +945,9 @@ export function SocialPage({
               <PresenceAvatar userId={p.id}><Pic p={p} /></PresenceAvatar>
               <div><b>{p.display_name}</b><span>@{p.username}</span><LastSeen userId={p.id} /></div>
             </button>
-            {Boolean(unread[p.id]) && (
-              <button type="button" className="outline-button" onClick={() => onOpenChat(p.id)}>
-                Chat <UnreadBadge count={unread[p.id]} />
+            {(Boolean(unread[p.id]) || links.some(f => f.status === 'accepted' && (f.requester === p.id || f.addressee === p.id))) && (
+              <button type="button" className="primary-button" onClick={() => onOpenChat(p.id)}>
+                Chat <UnreadBadge count={unread[p.id] ?? 0} />
               </button>
             )}
             {actions(p.id)}
@@ -1411,8 +1411,5 @@ export function AvatarCropper({
     </div>
   )
 }
-
-
-
 
 
