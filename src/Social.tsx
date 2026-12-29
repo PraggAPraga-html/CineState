@@ -145,6 +145,22 @@ export function LastSeen({ userId }: { userId: string }) {
   )
 }
 
+// Número amarelo de mensagens não lidas
+export function UnreadBadge({ count }: { count: number }) {
+  if (!count) return null
+  return (
+    <b
+      aria-label={`${count} mensagens não lidas`}
+      style={{
+        display: 'inline-grid', placeItems: 'center', minWidth: 18, height: 18, padding: '0 5px', borderRadius: 9,
+        background: '#f4c84b', color: '#10203a', fontSize: 11, fontWeight: 800,
+      }}
+    >
+      {count > 99 ? '99+' : count}
+    </b>
+  )
+}
+
 function Pic({ p, size = 'sm' }: { p: Profile; size?: 'sm' | 'lg' }) {
   return (
     <div className={`avatar avatar-${size}`}>
@@ -304,6 +320,13 @@ export function ChatPage({
       }
       // substitui a lista, para sumirem as mensagens apagadas enquanto o app estava fechado
       setMessages(((data ?? []) as DirectMessage[]).reverse())
+      markRead()
+    }
+
+    // só marca como lida se a conversa estiver visível na tela
+    function markRead() {
+      if (document.visibilityState !== 'visible') return
+      void db.rpc('mark_messages_read', { p_other: otherId }).then(() => {})
     }
 
     const isPair = (msg: DirectMessage) =>
@@ -314,7 +337,9 @@ export function ChatPage({
       .channel(`dm:${[me, otherId].sort().join(':')}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'direct_messages' }, payload => {
         const msg = payload.new as DirectMessage
-        if (isPair(msg)) addMessages([msg])
+        if (!isPair(msg)) return
+        addMessages([msg])
+        if (msg.sender_id === otherId) markRead()
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'direct_messages' }, payload => {
         const msg = payload.new as DirectMessage
@@ -654,6 +679,7 @@ export function ChatPage({
 export function SocialPage({
   userId,
   me,
+  unread,
   onOpen,
   onOpenChat,
   onBack,
@@ -663,6 +689,7 @@ export function SocialPage({
 }: {
   userId: string
   me: string
+  unread: Record<string, number>
   onOpen: (id: string) => void
   onOpenChat: (id: string) => void
   onBack: () => void
@@ -918,6 +945,11 @@ export function SocialPage({
               <PresenceAvatar userId={p.id}><Pic p={p} /></PresenceAvatar>
               <div><b>{p.display_name}</b><span>@{p.username}</span><LastSeen userId={p.id} /></div>
             </button>
+            {Boolean(unread[p.id]) && (
+              <button type="button" className="outline-button" onClick={() => onOpenChat(p.id)}>
+                Chat <UnreadBadge count={unread[p.id]} />
+              </button>
+            )}
             {actions(p.id)}
           </div>
         ))
@@ -977,7 +1009,7 @@ export function SocialPage({
 
               {links.some(f => f.status === 'accepted' && (f.requester === profile.id || f.addressee === profile.id)) && (
                 <button type="button" className="primary-button" onClick={() => onOpenChat(profile.id)}>
-                  Chat
+                  Chat <UnreadBadge count={unread[profile.id] ?? 0} />
                 </button>
               )}
 
