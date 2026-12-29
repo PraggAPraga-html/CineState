@@ -166,7 +166,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
 
   const [social, setSocial] = useState<string | null>(initialNav.social ?? null)
   const [pending, setPending] = useState(0)
-  const [chat, setChat] = useState<string | null>(initialNav.chat ?? null)
+  const [chat, setChat] = useState<string | null>(() => new URLSearchParams(window.location.search).get('chat') ?? initialNav.chat ?? null)
 
   const navStackRef = useRef<SavedNavState[]>([])
   const ignoringPopRef = useRef(false)
@@ -186,6 +186,44 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     const timer = window.setTimeout(() => setMessageCard(null), 5000)
     return () => window.clearTimeout(timer)
   }, [messageCard])
+
+  const [pushOn, setPushOn] = useState(false)
+
+  async function enablePush() {
+    if (!pushSupported) { notify('Este navegador não aceita notificações.'); return }
+    const permission = await Notification.requestPermission()
+    if (permission !== 'granted') { notify('Libere as notificações nas configurações do site no Chrome.'); return }
+    try {
+      await registerPush()
+      setPushOn(true)
+      notify('Notificações ativadas neste aparelho!')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Não foi possível ativar.')
+    }
+  }
+
+  useEffect(() => {
+    if (!pushSupported) return
+    if (Notification.permission === 'granted') void registerPush().then(() => setPushOn(true)).catch(() => {})
+    // toque na notificação com o app já aberto
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type !== 'open-chat' || !event.data.senderId) return
+      setSelectedMovie(null)
+      setMobileMenu(false)
+      setAboutOpen(false)
+      setChat(event.data.senderId as string)
+    }
+    navigator.serviceWorker.addEventListener('message', onMessage)
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage)
+  }, [session.user.id])
+
+  // toque na notificação com o app fechado
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('chat')) return
+    url.searchParams.delete('chat')
+    window.history.replaceState({}, '', url.pathname + url.search)
+  }, [])
 
   const [unread, setUnread] = useState<Record<string, number>>({})
   const chatRef = useRef(chat)
@@ -357,7 +395,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   }
 
   async function updateProfile(next: Profile) { onProfileChange(next); notify('Perfil atualizado!') }
-  async function signOut() { window.sessionStorage.removeItem(STORAGE_NAV_KEY); await db.from('profiles').update({ last_seen_at: new Date().toISOString() }).eq('id', session.user.id); await db.auth.signOut() }
+  async function signOut() { window.sessionStorage.removeItem(STORAGE_NAV_KEY); await unregisterPush(); await db.from('profiles').update({ last_seen_at: new Date().toISOString() }).eq('id', session.user.id); await db.auth.signOut() }
 
   const navTo = (next: Tab) => { setTab(next); setActiveGroup(null); setSocial(null); setChat(null); setMobileMenu(false) }
   return <div className="app-shell">
@@ -365,7 +403,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       <div className="sidebar-brand"><Brand /></div>
       <div className="side-label">MENU PRINCIPAL</div>
       <nav className="side-nav">{tabs.map(item => <button key={item.id} className={tab === item.id && !activeGroup ? 'nav-item active' : 'nav-item'} onClick={() => navTo(item.id)}><item.icon size={18} /><span>{item.label}</span>{item.id === 'groups' && groups.length > 0 && <small>{groups.length}</small>}</button>)}</nav>
-      <div className="sidebar-bottom"><button type="button" className="outline-button" style={{ width: '100%', marginBottom: 12 }} onClick={() => { setMobileMenu(false); setAboutOpen(true) }}><CircleHelp size={16} /> Sobre este site</button><div className="mini-profile"><Avatar profile={profile} size="sm" /><div className="mini-profile-text"><b>{profile.display_name}</b><span>@{profile.username}</span></div><button className="icon-button tiny" title="Sair" onClick={() => void signOut()}><LogOut size={16} /></button></div><div className="sidebar-version">CINESTATE <span>•</span> SEU DIÁRIO DE CINEMA</div></div>
+      <div className="sidebar-bottom"><button type="button" className="outline-button" style={{ width: '100%', marginBottom: 8 }} onClick={() => void enablePush()} disabled={pushOn}>{pushOn ? 'Notificações ativadas' : 'Ativar notificações'}</button><button type="button" className="outline-button" style={{ width: '100%', marginBottom: 12 }} onClick={() => { setMobileMenu(false); setAboutOpen(true) }}><CircleHelp size={16} /> Sobre este site</button><div className="mini-profile"><Avatar profile={profile} size="sm" /><div className="mini-profile-text"><b>{profile.display_name}</b><span>@{profile.username}</span></div><button className="icon-button tiny" title="Sair" onClick={() => void signOut()}><LogOut size={16} /></button></div><div className="sidebar-version">CINESTATE <span>•</span> SEU DIÁRIO DE CINEMA</div></div>
     </aside>
     {aboutOpen && <AboutPage onClose={() => setAboutOpen(false)} />}
       {mobileMenu && <div className="sidebar-overlay" onClick={() => setMobileMenu(false)} />}
@@ -1100,6 +1138,35 @@ function AboutPage({ onClose }: { onClose: () => void }) {
       </section>)}
     </div>
   </div>
+}
+
+const pushSupported = typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
+
+// Registra este aparelho para receber notificações do usuário logado
+async function registerPush() {
+  await navigator.serviceWorker.register('/sw.js')
+  const registration = await navigator.serviceWorker.ready
+  let subscription = await registration.pushManager.getSubscription()
+  if (!subscription) {
+    const { data, error } = await db.functions.invoke('push', { body: { action: 'key' } })
+    if (error || !data?.publicKey) throw new Error('Não foi possível falar com a função push.')
+    subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: data.publicKey as string })
+  }
+  const { error } = await db.functions.invoke('push', { body: { action: 'subscribe', subscription: subscription.toJSON() } })
+  if (error) throw new Error('Não foi possível salvar este aparelho.')
+}
+
+async function unregisterPush() {
+  if (!pushSupported) return
+  try {
+    const registration = await navigator.serviceWorker.getRegistration()
+    const subscription = await registration?.pushManager.getSubscription()
+    if (!subscription) return
+    await db.functions.invoke('push', { body: { action: 'unsubscribe', endpoint: subscription.endpoint } })
+    await subscription.unsubscribe()
+  } catch {
+    // sair da conta não pode travar por causa das notificações
+  }
 }
 
 function ProfilePage({ profile, watched, watchlist, groups, onSave, onOpenMovie, onRefresh, notify }: { profile: Profile; watched: PersonalMovie[]; watchlist: WatchlistMovie[]; groups: CineGroup[]; onSave: (p: Profile) => void; onOpenMovie: (m: Movie) => void; onRefresh: () => Promise<void>; notify: (m: string) => void }) {
