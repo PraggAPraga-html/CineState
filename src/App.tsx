@@ -179,6 +179,14 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
 
   const notify = useCallback((message: string) => { setToast(message); window.setTimeout(() => setToast(''), 3200) }, [])
   const [aboutOpen, setAboutOpen] = useState(false)
+  const [messageCard, setMessageCard] = useState<{ senderId: string; name: string; avatar: string | null; text: string; key: number } | null>(null)
+
+  useEffect(() => {
+    if (!messageCard) return
+    const timer = window.setTimeout(() => setMessageCard(null), 5000)
+    return () => window.clearTimeout(timer)
+  }, [messageCard])
+
   const [unread, setUnread] = useState<Record<string, number>>({})
   const chatRef = useRef(chat)
   chatRef.current = chat
@@ -202,8 +210,8 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
         void loadUnread()
         const msg = payload.new as { sender_id: string; body: string }
         if (document.visibilityState !== 'visible' || chatRef.current === msg.sender_id) return
-        const { data } = await db.from('profiles').select('display_name').eq('id', msg.sender_id).maybeSingle()
-        if (alive) notify(`${data?.display_name ?? 'Nova mensagem'}: ${msg.body.slice(0, 60)}`)
+        const { data } = await db.from('profiles').select('display_name,avatar_url').eq('id', msg.sender_id).maybeSingle()
+        if (alive && chatRef.current !== msg.sender_id) setMessageCard({ senderId: msg.sender_id, name: data?.display_name ?? 'Nova mensagem', avatar: data?.avatar_url ?? null, text: msg.body, key: Date.now() })
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${me}` }, () => { void loadUnread() })
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'direct_messages' }, () => { void loadUnread() })
@@ -217,7 +225,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
       document.removeEventListener('visibilitychange', onVisible)
       void db.removeChannel(channel)
     }
-  }, [session.user.id, notify])
+  }, [session.user.id])
 
   const refreshPersonal = useCallback(async () => {
     const [watchedRes, listRes, groupsRes] = await Promise.all([
@@ -371,6 +379,32 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     </main>
     {selectedMovie && <MovieModal movie={selectedMovie} userId={session.user.id} watched={watched.some(m => m.tmdb_id === selectedMovie.id)} watchlisted={watchlist.some(m => m.tmdb_id === selectedMovie.id)} groups={groups} onClose={() => setSelectedMovie(null)} onRefresh={refreshPersonal} notify={notify} />}
     {movieBusy && <div className="loading-pill"><LoaderCircle className="spin" size={15} /> Carregando filme...</div>}
+    {messageCard && (
+      <div
+        key={messageCard.key}
+        role="status"
+        style={{
+          position: 'fixed', zIndex: 90, top: 'calc(12px + env(safe-area-inset-top, 0px))', left: 12, right: 12, maxWidth: 420, margin: '0 auto',
+          display: 'flex', alignItems: 'center', gap: 8, padding: 10, borderRadius: 16,
+          background: '#10223d', color: '#eef3fc', border: '1px solid rgba(244,200,75,.55)', boxShadow: '0 15px 40px rgba(0,0,0,.45)',
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => { setSelectedMovie(null); setMobileMenu(false); setAboutOpen(false); setChat(messageCard.senderId); setMessageCard(null) }}
+          style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 11, padding: 0, border: 0, background: 'transparent', color: 'inherit', textAlign: 'left', cursor: 'pointer' }}
+        >
+          <div style={{ width: 42, height: 42, flex: '0 0 auto', borderRadius: '50%', overflow: 'hidden', display: 'grid', placeItems: 'center', background: '#22395f', fontWeight: 800 }}>
+            {messageCard.avatar ? <img src={messageCard.avatar} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : messageCard.name.slice(0, 1).toUpperCase()}
+          </div>
+          <div style={{ minWidth: 0 }}>
+            <b style={{ display: 'block', color: '#f4c84b', fontSize: 13 }}>{messageCard.name}</b>
+            <span style={{ display: 'block', fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{messageCard.text}</span>
+          </div>
+        </button>
+        <button type="button" className="icon-button" onClick={() => setMessageCard(null)} aria-label="Fechar aviso"><X size={16} /></button>
+      </div>
+    )}
     {toast && <div className="toast"><Check size={16} />{toast}</div>}
   </div>
 }
