@@ -1146,14 +1146,29 @@ const pushSupported = typeof window !== 'undefined' && 'serviceWorker' in naviga
 async function registerPush() {
   await navigator.serviceWorker.register('/sw.js')
   const registration = await navigator.serviceWorker.ready
+  await registration.update().catch(() => {})
+
+  const { data, error } = await db.functions.invoke('push', { body: { action: 'key' } })
+  if (error || !data?.publicKey) throw new Error('Não foi possível falar com a função push.')
+  const publicKey = data.publicKey as string
+
   let subscription = await registration.pushManager.getSubscription()
-  if (!subscription) {
-    const { data, error } = await db.functions.invoke('push', { body: { action: 'key' } })
-    if (error || !data?.publicKey) throw new Error('Não foi possível falar com a função push.')
-    subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: data.publicKey as string })
+  // uma inscrição antiga, feita com outra chave, é aceita pelo celular mas nunca recebe nada
+  if (subscription && keyToText(subscription.options.applicationServerKey) !== publicKey.replace(/=+$/, '')) {
+    await subscription.unsubscribe()
+    subscription = null
   }
-  const { error } = await db.functions.invoke('push', { body: { action: 'subscribe', subscription: subscription.toJSON() } })
-  if (error) throw new Error('Não foi possível salvar este aparelho.')
+  if (!subscription) {
+    subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey })
+  }
+
+  const saved = await db.functions.invoke('push', { body: { action: 'subscribe', subscription: subscription.toJSON() } })
+  if (saved.error) throw new Error('Não foi possível salvar este aparelho.')
+}
+
+function keyToText(key: ArrayBuffer | null) {
+  if (!key) return ''
+  return btoa(String.fromCharCode(...new Uint8Array(key))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
 async function unregisterPush() {
