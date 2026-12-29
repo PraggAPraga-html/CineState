@@ -1,3 +1,4 @@
+// CineState: funcionamento offline + notificações de mensagens
 const CACHE_NAME = 'cinestate-shell-v1'
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/cinestate.svg']
 self.addEventListener('install', event => {
@@ -19,4 +20,34 @@ self.addEventListener('fetch', event => {
     }
     return response
   }).catch(() => caches.match(event.request).then(cached => cached || caches.match('/index.html'))))
+})
+
+self.addEventListener('push', event => {
+  const data = event.data ? event.data.json() : {}
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    // com o app aberto na tela, o cartão de dentro do app já avisa
+    if (windows.some(client => client.visibilityState === 'visible' && client.focused)) return
+    await self.registration.showNotification(data.title || 'CineState', {
+      body: data.body || 'Nova mensagem',
+      icon: data.icon || undefined,
+      tag: `chat-${data.senderId}`,
+      renotify: true,
+      vibrate: [120, 60, 120],
+      data: { senderId: data.senderId },
+    })
+  })())
+})
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close()
+  const senderId = event.notification.data?.senderId
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    if (windows.length) {
+      windows[0].postMessage({ type: 'open-chat', senderId })
+      return windows[0].focus()
+    }
+    return self.clients.openWindow(senderId ? `/?chat=${encodeURIComponent(senderId)}` : '/')
+  })())
 })
