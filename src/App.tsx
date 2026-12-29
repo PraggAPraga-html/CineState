@@ -10,7 +10,7 @@ import { isSupabaseConfigured, supabase } from './lib/supabase'
 import { backdrop, discoverMovies, getGenres, getMovie, getMovies, today, getPersonMovies, getPopular, getTopRated, getTrending, isTmdbConfigured, poster, searchMovies, searchPeople } from './lib/tmdb'
 import type { CineGroup, GroupMember, GroupMovie, GroupRating, Movie, PersonalMovie, Profile, Tab, WatchlistMovie } from './types'
 
-import { AvatarCropper, ChatPage, LastSeen, PresenceAvatar, PresenceProvider, SocialPage } from './Social'
+import { AvatarCropper, ChatPage, LastSeen, PresenceAvatar, PresenceProvider, SocialPage, UnreadBadge } from './Social'
 
 const db = supabase!
 const STORAGE_NAV_KEY = 'cinestate:nav:v1'
@@ -178,6 +178,46 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
   })
 
   const notify = useCallback((message: string) => { setToast(message); window.setTimeout(() => setToast(''), 3200) }, [])
+  const [unread, setUnread] = useState<Record<string, number>>({})
+  const chatRef = useRef(chat)
+  chatRef.current = chat
+  const totalUnread = Object.values(unread).reduce((sum, n) => sum + n, 0)
+
+  useEffect(() => {
+    const me = session.user.id
+    let alive = true
+
+    async function loadUnread() {
+      const { data, error } = await db.from('direct_messages').select('sender_id').eq('recipient_id', me).is('read_at', null)
+      if (!alive || error) return
+      const counts: Record<string, number> = {}
+      for (const item of (data ?? []) as { sender_id: string }[]) counts[item.sender_id] = (counts[item.sender_id] ?? 0) + 1
+      setUnread(counts)
+    }
+
+    const channel = db
+      .channel(`unread:${me}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${me}` }, async (payload: { new: unknown }) => {
+        void loadUnread()
+        const msg = payload.new as { sender_id: string; body: string }
+        if (document.visibilityState !== 'visible' || chatRef.current === msg.sender_id) return
+        const { data } = await db.from('profiles').select('display_name').eq('id', msg.sender_id).maybeSingle()
+        if (alive) notify(`${data?.display_name ?? 'Nova mensagem'}: ${msg.body.slice(0, 60)}`)
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'direct_messages', filter: `recipient_id=eq.${me}` }, () => { void loadUnread() })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'direct_messages' }, () => { void loadUnread() })
+      .subscribe()
+
+    void loadUnread()
+    const onVisible = () => { if (document.visibilityState === 'visible') void loadUnread() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      alive = false
+      document.removeEventListener('visibilitychange', onVisible)
+      void db.removeChannel(channel)
+    }
+  }, [session.user.id, notify])
+
   const refreshPersonal = useCallback(async () => {
     const [watchedRes, listRes, groupsRes] = await Promise.all([
       db.from('watched_movies').select('*').eq('user_id', session.user.id).order('watched_at', { ascending: false }),
@@ -320,9 +360,9 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     </aside>
     {mobileMenu && <div className="sidebar-overlay" onClick={() => setMobileMenu(false)} />}
     <main className="main-area">
-      <header className="topbar"><button className="icon-button mobile-menu-button" onClick={() => setMobileMenu(!mobileMenu)}><Menu size={20} /></button><div className="breadcrumb"><span>Seu espaço</span><b>/</b><strong>{chat ? 'Chat' : activeGroup ? activeGroup.name : tabs.find(t => t.id === tab)?.label}</strong></div><div className="topbar-right"><span className="topbar-date">SEU UNIVERSO, NO SEU RITMO</span><button className="outline-button" onClick={() => { setChat(null); setSocial('') }}><Users size={15} /> Amigos{pending > 0 ? ` (${pending})` : ''}</button><button className="top-avatar" onClick={() => navTo('profile')} title="Abrir perfil"><Avatar profile={profile} size="sm" /></button></div></header>
+      <header className="topbar"><button className="icon-button mobile-menu-button" onClick={() => setMobileMenu(!mobileMenu)}><Menu size={20} /></button><div className="breadcrumb"><span>Seu espaço</span><b>/</b><strong>{chat ? 'Chat' : activeGroup ? activeGroup.name : tabs.find(t => t.id === tab)?.label}</strong></div><div className="topbar-right"><span className="topbar-date">SEU UNIVERSO, NO SEU RITMO</span><button className="outline-button" onClick={() => { setChat(null); setSocial('') }}><Users size={15} /> Amigos{pending > 0 ? ` (${pending})` : ''}<UnreadBadge count={totalUnread} /></button><button className="top-avatar" onClick={() => navTo('profile')} title="Abrir perfil"><Avatar profile={profile} size="sm" /></button></div></header>
       <div className="page-content">
-        {chat ? <ChatPage key={chat} me={session.user.id} otherId={chat} onBack={() => setChat(null)} onOpenProfile={id => { setChat(null); setSocial(id) }} onOpenMovie={openMovie} notify={notify} /> : social !== null ? <SocialPage userId={social} me={session.user.id} onOpen={setSocial} onOpenChat={setChat} onBack={() => setSocial(social && !activeGroup ? '' : null)} onOpenMovie={openMovie} onChange={() => void checkRequests()} notify={notify} /> : activeGroup ? <GroupPage group={activeGroup} currentUserId={session.user.id} onBack={() => setActiveGroup(null)} onGroupUpdated={handleGroupUpdated} onLeft={async () => { setActiveGroup(null); await refreshPersonal() }} onOpenMovie={openMovie} onOpenProfile={setSocial} notify={notify} /> : tab === 'home' ? <HomePage profile={profile} trending={trending} popular={popular} topRated={topRated} watchedCount={watched.length} groupCount={groups.length} onOpenMovie={openMovie} onExplore={() => navTo('explore')} onGroups={() => navTo('groups')} loading={loadingData} /> : tab === 'explore' ? <ExplorePage onOpenMovie={openMovie} /> : tab === 'lists' ? <ListsPage watched={watched} watchlist={watchlist} onOpenMovie={openMovie} /> : tab === 'groups' ? <GroupsPage groups={groups} onOpenGroup={setActiveGroup} onRefresh={refreshPersonal} notify={notify} /> : <ProfilePage profile={profile} watched={watched} watchlist={watchlist} groups={groups} onSave={updateProfile} onOpenMovie={openMovie} onRefresh={refreshPersonal} notify={notify} />}
+        {chat ? <ChatPage key={chat} me={session.user.id} otherId={chat} onBack={() => setChat(null)} onOpenProfile={id => { setChat(null); setSocial(id) }} onOpenMovie={openMovie} notify={notify} /> : social !== null ? <SocialPage userId={social} me={session.user.id} unread={unread} onOpen={setSocial} onOpenChat={setChat} onBack={() => setSocial(social && !activeGroup ? '' : null)} onOpenMovie={openMovie} onChange={() => void checkRequests()} notify={notify} /> : activeGroup ? <GroupPage group={activeGroup} currentUserId={session.user.id} onBack={() => setActiveGroup(null)} onGroupUpdated={handleGroupUpdated} onLeft={async () => { setActiveGroup(null); await refreshPersonal() }} onOpenMovie={openMovie} onOpenProfile={setSocial} notify={notify} /> : tab === 'home' ? <HomePage profile={profile} trending={trending} popular={popular} topRated={topRated} watchedCount={watched.length} groupCount={groups.length} onOpenMovie={openMovie} onExplore={() => navTo('explore')} onGroups={() => navTo('groups')} loading={loadingData} /> : tab === 'explore' ? <ExplorePage onOpenMovie={openMovie} /> : tab === 'lists' ? <ListsPage watched={watched} watchlist={watchlist} onOpenMovie={openMovie} /> : tab === 'groups' ? <GroupsPage groups={groups} onOpenGroup={setActiveGroup} onRefresh={refreshPersonal} notify={notify} /> : <ProfilePage profile={profile} watched={watched} watchlist={watchlist} groups={groups} onSave={updateProfile} onOpenMovie={openMovie} onRefresh={refreshPersonal} notify={notify} />}
       </div>
       {!chat && <footer className="tmdb-attribution">Este produto utiliza a API do TMDB, mas não é endossado nem certificado pelo TMDB. <a href="https://www.themoviedb.org/" target="_blank" rel="noreferrer">The Movie Database</a>.</footer>}
       <nav className="mobile-nav">{tabs.map(item => <button key={item.id} className={tab === item.id && !activeGroup ? 'mobile-nav-item active' : 'mobile-nav-item'} onClick={() => navTo(item.id)}><item.icon size={19} /><span>{item.label}</span></button>)}</nav>
