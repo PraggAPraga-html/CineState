@@ -334,7 +334,7 @@ export function ChatPage({
       (msg.sender_id === otherId && msg.recipient_id === me)
 
     const channel = db
-      .channel(`dm:${[me, otherId].sort().join(':')}`)
+      .channel(`dm:${[me, otherId].sort().join(':')}:${Math.random()}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'direct_messages' }, payload => {
         const msg = payload.new as DirectMessage
         if (!isPair(msg)) return
@@ -489,7 +489,19 @@ export function ChatPage({
       notify(error.message)
     } else if (data) {
       // avisa o celular de quem recebeu (edições não notificam)
-      if (!editing) void db.functions.invoke('push', { body: { action: 'send', messageId: (data as DirectMessage).id } })
+      if (!editing) {
+        // diagnóstico temporário: mostra na tela o resultado da notificação
+        void db.functions.invoke('push', { body: { action: 'send', messageId: (data as DirectMessage).id } })
+          .then(async ({ data: result, error: pushError }) => {
+            if (!pushError) {
+              window.alert(`Push: ${result?.report ?? 'função antiga, sem relatório'}`)
+              return
+            }
+            const response = (pushError as { context?: Response }).context
+            const detail = await response?.clone?.().text().catch(() => '')
+            window.alert(`Push falhou: ${response?.status ?? ''} ${detail || pushError.message}`)
+          })
+      }
       addMessages([data as DirectMessage])
       setText('')
       setReplyTo(null)
@@ -736,7 +748,7 @@ export function SocialPage({
 
   useEffect(() => {
     const channel = db
-      .channel(`realtime:social:${me}:${userId || 'list'}`)
+      .channel(`realtime:social:${me}:${userId || 'list'}:${Math.random()}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships' }, () => { void load() })
       .subscribe()
     return () => { void db.removeChannel(channel) }
@@ -820,7 +832,7 @@ export function SocialPage({
     void openProfile()
 
     const channel = db
-      .channel(`realtime:profile:${userId}`)
+      .channel(`realtime:profile:${userId}:${Math.random()}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'watched_movies', filter: `user_id=eq.${userId}` }, () => { void openProfile() })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'watchlist_movies', filter: `user_id=eq.${userId}` }, () => { void openProfile() })
       .subscribe()
