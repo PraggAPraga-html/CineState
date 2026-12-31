@@ -1120,22 +1120,85 @@ function ProfileShelf({ watched, watchlist, onOpenMovie }: { watched: PersonalMo
   </section>
 }
 
-// Página "Sobre este site"
-function AboutPage({ onClose }: { onClose: () => void }) {
-  const sections = [
+// Página "Sobre este site": todos leem, só o administrador edita
+type AboutContent = { version: string; intro: string; sections: { title: string; text: string }[] }
+
+const DEFAULT_ABOUT: AboutContent = {
+  version: '1.0',
+  intro: 'Um diário de cinema para registrar filmes, avaliar, conversar com amigos e criar clubes.',
+  sections: [
     { title: 'O que dá para fazer', text: 'Listas de assistidos e “quero assistir”, notas por estrelas, grupos com nota consensual e chat com recomendação de filmes.' },
     { title: 'Como foi feito', text: 'React, TypeScript e Vite. Código no GitHub, publicação pela Cloudflare, contas e dados no Supabase.' },
-    { title: 'Créditos', text: 'Criado por @Pragg\nDados e imagens dos filmes: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.' },
+    { title: 'Créditos', text: 'Criado por @Pragg' },
     { title: 'Privacidade', text: 'Outros usuários podem ver seu perfil, suas listas e avaliações e quando você esteve online. Notas consensuais mostram o nome e a imagem do grupo.' },
-  ]
+  ],
+}
+
+function AboutPage({ onClose }: { onClose: () => void }) {
+  const [content, setContent] = useState<AboutContent>(DEFAULT_ABOUT)
+  const [draft, setDraft] = useState<AboutContent | null>(null)
+  const [isAdmin, setIsAdmin] = useState(false)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    async function load() {
+      const { data } = await db.from('site_about').select('content').eq('id', 1).maybeSingle()
+      if (alive && data?.content) setContent(data.content as AboutContent)
+    }
+    void db.rpc('is_app_admin').then((res: { data: unknown }) => { if (alive) setIsAdmin(res.data === true) })
+    void load()
+    const channel = db
+      .channel(`about:${Math.random()}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'site_about' }, () => { void load() })
+      .subscribe()
+    return () => {
+      alive = false
+      void db.removeChannel(channel)
+    }
+  }, [])
+
+  async function save() {
+    if (!draft) return
+    setSaving(true)
+    const { error } = await db.from('site_about').upsert({ id: 1, content: draft, updated_at: new Date().toISOString() })
+    setSaving(false)
+    if (error) { window.alert(`Não foi possível salvar: ${error.message}`); return }
+    setContent(draft)
+    setDraft(null)
+  }
+
+  function editSection(index: number, key: 'title' | 'text', value: string) {
+    setDraft(current => current && { ...current, sections: current.sections.map((s, i) => i === index ? { ...s, [key]: value } : s) })
+  }
+
+  const field = { width: '100%', boxSizing: 'border-box' as const, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--border)', background: '#08162c', color: '#eef3fc', font: 'inherit', fontSize: 16 }
+  const card = { padding: 16, borderRadius: 13, background: 'var(--panel)', border: '1px solid var(--border)' }
+
   return <div role="dialog" aria-label="Sobre o CineState" style={{ position: 'fixed', inset: 0, zIndex: 60, overflowY: 'auto', background: '#071225', padding: '24px 18px 40px' }}>
     <div className="page-stack" style={{ maxWidth: 640, margin: '0 auto' }}>
       <button type="button" className="back-link" onClick={onClose}>← Voltar</button>
-      <div><h1>Sobre o CineState</h1><p className="muted">Um diário de cinema para registrar filmes, avaliar, conversar com amigos e criar clubes.</p></div>
-      {sections.map(section => <section key={section.title} style={{ padding: 16, borderRadius: 13, background: 'var(--panel)', border: '1px solid var(--border)' }}>
-        <h3 style={{ margin: '0 0 8px', color: 'var(--yellow)' }}>{section.title}</h3>
-        <p style={{ margin: 0, lineHeight: 1.7, whiteSpace: 'pre-line' }}>{section.text}</p>
-      </section>)}
+      {draft ? <>
+        <h1>Editar o Sobre</h1>
+        <label>Versão<input style={field} value={draft.version} onChange={e => setDraft({ ...draft, version: e.target.value })} /></label>
+        <label>Introdução<textarea style={field} rows={3} value={draft.intro} onChange={e => setDraft({ ...draft, intro: e.target.value })} /></label>
+        {draft.sections.map((section, index) => <div key={index} style={{ ...card, display: 'grid', gap: 8 }}>
+          <input style={field} aria-label="Título da seção" value={section.title} onChange={e => editSection(index, 'title', e.target.value)} />
+          <textarea style={field} rows={5} aria-label="Texto da seção" value={section.text} onChange={e => editSection(index, 'text', e.target.value)} />
+          <button type="button" className="outline-button" onClick={() => setDraft({ ...draft, sections: draft.sections.filter((_, i) => i !== index) })}>Remover seção</button>
+        </div>)}
+        <button type="button" className="outline-button" onClick={() => setDraft({ ...draft, sections: [...draft.sections, { title: 'Novidades', text: '' }] })}>Adicionar seção</button>
+        <button type="button" className="primary-button" onClick={() => void save()} disabled={saving}>{saving ? 'Salvando...' : 'Salvar para todos'}</button>
+        <button type="button" className="outline-button" onClick={() => setDraft(null)}>Cancelar</button>
+      </> : <>
+        <div><h1>Sobre o CineState</h1><p className="muted">Versão {content.version}</p><p className="muted" style={{ whiteSpace: 'pre-line' }}>{content.intro}</p></div>
+        {isAdmin && <button type="button" className="outline-button" onClick={() => setDraft(content)}>Editar o Sobre</button>}
+        {content.sections.map((section, index) => <section key={index} style={card}>
+          <h3 style={{ margin: '0 0 8px', color: 'var(--yellow)' }}>{section.title}</h3>
+          <p style={{ margin: 0, lineHeight: 1.7, whiteSpace: 'pre-line' }}>{section.text}</p>
+        </section>)}
+        <p className="muted small">Dados e imagens dos filmes: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+      </>}
     </div>
   </div>
 }

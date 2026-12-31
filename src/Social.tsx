@@ -754,6 +754,39 @@ export function ProfileBadges({ userId }: { userId: string }) {
   const [failed, setFailed] = useState(false)
   const [showAll, setShowAll] = useState(false)
   const [selected, setSelected] = useState<Badge | null>(null)
+  const [isAdmin, setIsAdmin] = useState(false)
+  const [beta, setBeta] = useState(false)
+  const [savingBeta, setSavingBeta] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    setBeta(false)
+    async function loadBeta() {
+      const { data } = await db.from('beta_testers').select('user_id').eq('user_id', userId).maybeSingle()
+      if (alive) setBeta(Boolean(data))
+    }
+    void db.rpc('is_app_admin').then((res: { data: unknown }) => { if (alive) setIsAdmin(res.data === true) })
+    void loadBeta()
+    const channel = db
+      .channel(`beta:${userId}:${Math.random()}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'beta_testers' }, () => { void loadBeta() })
+      .subscribe()
+    return () => {
+      alive = false
+      void db.removeChannel(channel)
+    }
+  }, [userId])
+
+  async function toggleBeta() {
+    setSavingBeta(true)
+    const { error } = beta
+      ? await db.from('beta_testers').delete().eq('user_id', userId)
+      : await db.from('beta_testers').insert({ user_id: userId })
+    setSavingBeta(false)
+    if (error) { window.alert(`Não foi possível alterar o selo: ${error.message}`); return }
+    setBeta(!beta)
+    setSelected(null)
+  }
 
   useEffect(() => {
     let alive = true
@@ -785,7 +818,8 @@ export function ProfileBadges({ userId }: { userId: string }) {
   if (failed) return <p className="muted">Não foi possível carregar os selos.</p>
   if (!badges) return <p className="muted">Carregando selos...</p>
 
-  const visible = showAll ? badges : badges.filter(b => b.earned)
+  const allBadges: Badge[] = [{ icon: '🧪', name: 'Beta tester', how: 'Concedido pelo criador do CineState a quem ajudou a testar', earned: beta }, ...badges]
+  const visible = showAll ? allBadges : allBadges.filter(b => b.earned)
 
   return (
     <section style={{ display: 'grid', gap: 8 }}>
@@ -808,6 +842,11 @@ export function ProfileBadges({ userId }: { userId: string }) {
         <button type="button" className="outline-button" onClick={() => { setShowAll(v => !v); setSelected(null) }}>
           {showAll ? 'Só conquistados' : 'Ver todos os selos'}
         </button>
+        {isAdmin && (
+          <button type="button" className="primary-button" onClick={() => void toggleBeta()} disabled={savingBeta}>
+            {beta ? 'Remover Beta tester' : 'Dar selo Beta tester'}
+          </button>
+        )}
       </div>
       {selected && (
         <p className="muted" style={{ margin: 0 }}>
