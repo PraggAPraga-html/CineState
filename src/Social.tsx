@@ -690,6 +690,134 @@ export function ChatPage({
   )
 }
 
+// ---------- Selos de perfil ----------
+type BadgeStats = {
+  months: number
+  groups: number
+  watched: number
+  same_day: number
+  reviews: number
+  rated: number
+  average: number | null
+  max_ratings: number
+  friends: number
+  recommendations: number
+  hosted: number
+  movie_ids: number[]
+}
+
+type Badge = { icon: string; name: string; how: string; earned: boolean; progress?: string }
+
+const AGE_BADGES = [
+  { months: 1, icon: '🌱', name: 'Broto', how: '1 mês de conta' },
+  { months: 6, icon: '🌿', name: 'Muda', how: '6 meses de conta' },
+  { months: 12, icon: '🪴', name: 'Planta', how: '1 ano de conta' },
+  { months: 36, icon: '🌲', name: 'Árvore jovem', how: '3 anos de conta' },
+  { months: 60, icon: '🌳', name: 'Árvore crescida', how: '5 anos de conta' },
+]
+
+function buildBadges(s: BadgeStats, movies: Movie[]): Badge[] {
+  const goal = (icon: string, name: string, how: string, value: number, target: number): Badge => ({
+    icon, name, how, earned: value >= target, progress: `${Math.min(value, target)}/${target}`,
+  })
+  // selos de tempo evoluem: mostra o mais alto conquistado e o próximo
+  const highest = AGE_BADGES.filter(a => s.months >= a.months).pop()
+  const next = AGE_BADGES.find(a => s.months < a.months)
+  const age: Badge[] = [
+    ...(highest ? [{ ...highest, earned: true }] : []),
+    ...(next ? [{ ...next, earned: false }] : []),
+  ]
+  const genres = new Set(movies.flatMap(m => m.genres?.map(g => g.id) ?? [])).size
+  const classics = movies.filter(m => m.release_date && m.release_date < '1970').length
+  const demanding = s.rated >= 10 && s.average !== null && Number(s.average) < 2.5
+
+  return [
+    ...age,
+    goal('🎉', 'Extrovertido', 'Esteja em 5 grupos', s.groups, 5),
+    goal('🎟️', 'Primeira sessão', 'Marque 1 filme como assistido', s.watched, 1),
+    goal('🍿', 'Pipoqueiro', 'Assista a 25 filmes', s.watched, 25),
+    goal('🎬', 'Cinéfilo', 'Assista a 100 filmes', s.watched, 100),
+    goal('🔥', 'Maratonista', '3 filmes no mesmo dia', s.same_day, 3),
+    goal('🗺️', 'Explorador', 'Filmes de 10 gêneros diferentes', genres, 10),
+    goal('🕰️', 'Viajante do tempo', 'Um filme de antes de 1970', classics, 1),
+    goal('✍️', 'Crítico', 'Escreva 20 comentários', s.reviews, 20),
+    { icon: '🧐', name: 'Exigente', how: 'Média abaixo de 2,5 com pelo menos 10 notas', earned: demanding },
+    goal('💖', 'Coração mole', 'Dê 10 notas máximas', s.max_ratings, 10),
+    goal('🤝', 'Popular', 'Tenha 10 amigos', s.friends, 10),
+    goal('📣', 'Curador', 'Recomende 10 filmes no chat', s.recommendations, 10),
+    goal('👑', 'Anfitrião', 'Crie um grupo com 5 membros', s.hosted, 1),
+  ]
+}
+
+export function ProfileBadges({ userId }: { userId: string }) {
+  const [badges, setBadges] = useState<Badge[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [showAll, setShowAll] = useState(false)
+  const [selected, setSelected] = useState<Badge | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    setBadges(null)
+    setFailed(false)
+    setSelected(null)
+    setShowAll(false)
+
+    async function load() {
+      const { data, error } = await db.rpc('get_profile_badges', { p_user: userId })
+      if (!alive) return
+      if (error || !data) {
+        setFailed(true)
+        return
+      }
+      const stats = data as BadgeStats
+      setBadges(buildBadges(stats, []))
+      // gêneros e ano vêm do catálogo
+      if (isTmdbConfigured && stats.movie_ids.length) {
+        const movies = await getMovies(stats.movie_ids.slice(0, 200))
+        if (alive) setBadges(buildBadges(stats, movies))
+      }
+    }
+
+    void load()
+    return () => { alive = false }
+  }, [userId])
+
+  if (failed) return <p className="muted">Não foi possível carregar os selos.</p>
+  if (!badges) return <p className="muted">Carregando selos...</p>
+
+  const visible = showAll ? badges : badges.filter(b => b.earned)
+
+  return (
+    <section style={{ display: 'grid', gap: 8 }}>
+      <div style={{ ...row }}>
+        {visible.map(badge => (
+          <button
+            key={badge.name}
+            type="button"
+            onClick={() => setSelected(current => current?.name === badge.name ? null : badge)}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 11px', borderRadius: 20, fontSize: 12, fontWeight: 700, cursor: 'pointer',
+              color: '#eef3fc', background: badge.earned ? 'rgba(244,200,75,.14)' : 'transparent',
+              border: `1px solid ${badge.earned ? '#f4c84b' : 'var(--border)'}`, opacity: badge.earned ? 1 : 0.55,
+            }}
+          >
+            <span style={{ fontSize: 17 }}>{badge.icon}</span>{badge.name}
+          </button>
+        ))}
+        {!visible.length && <span className="muted">Nenhum selo ainda.</span>}
+        <button type="button" className="outline-button" onClick={() => { setShowAll(v => !v); setSelected(null) }}>
+          {showAll ? 'Só conquistados' : 'Ver todos os selos'}
+        </button>
+      </div>
+      {selected && (
+        <p className="muted" style={{ margin: 0 }}>
+          {selected.icon} <b>{selected.name}:</b> {selected.how}. {selected.earned ? 'Conquistado!' : selected.progress ? `Progresso: ${selected.progress}` : 'Ainda não conquistado.'}
+        </p>
+      )}
+    </section>
+  )
+}
+
 export function SocialPage({
   userId,
   me,
@@ -1018,6 +1146,8 @@ export function SocialPage({
                   <p>{profile.bio || 'Ainda não escreveu uma bio.'}</p>
                 </div>
               </section>
+
+              <ProfileBadges userId={profile.id} />
 
               {actions(profile.id)}
 
