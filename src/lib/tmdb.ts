@@ -71,7 +71,12 @@ export async function discoverMovies(options: { genre?: number; year?: string; s
   return data.results ?? []
 }
 
+// Séries usam o ID negativo, para não colidir com filmes nas listas e nos grupos.
 export async function getMovie(id: number): Promise<Movie> {
+  if (id < 0) {
+    const tv = await request<Movie & { name: string; original_name?: string; first_air_date?: string; created_by?: { id: number; name: string }[] }>(`/tv/${-id}`, { append_to_response: 'credits' })
+    return { ...tv, id, title: tv.name, original_title: tv.original_name, release_date: tv.first_air_date, credits: { cast: tv.credits?.cast, crew: tv.created_by?.map(p => ({ ...p, job: 'Director' })) } }
+  }
   return request<Movie>(`/movie/${id}`, { append_to_response: 'credits' })
 }
 
