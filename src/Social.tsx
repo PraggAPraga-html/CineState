@@ -492,17 +492,7 @@ export function ChatPage({
     } else if (data) {
       // avisa o celular de quem recebeu (edições não notificam)
       if (!editing) {
-        // diagnóstico temporário: mostra na tela o resultado da notificação
         void db.functions.invoke('push', { body: { action: 'send', messageId: (data as DirectMessage).id } })
-          .then(async ({ data: result, error: pushError }) => {
-            if (!pushError) {
-              window.alert(`Push: ${result?.report ?? 'função antiga, sem relatório'}`)
-              return
-            }
-            const response = (pushError as { context?: Response }).context
-            const detail = await response?.clone?.().text().catch(() => '')
-            window.alert(`Push falhou: ${response?.status ?? ''} ${detail || pushError.message}`)
-          })
       }
       addMessages([data as DirectMessage])
       setText('')
