@@ -14,6 +14,8 @@ import { supabase } from './lib/supabase'
 import { getMovies, getPopular, isTmdbConfigured, poster, searchMovies } from './lib/tmdb'
 import type { Movie, Profile, PersonalMovie, WatchlistMovie } from './types'
 
+import { SeriesShelf, useMySeries } from './Series'
+
 const db = supabase!
 
 export type Friendship = {
@@ -42,7 +44,7 @@ const row: CSSProperties = {
   alignItems: 'center',
 }
 
-type ProfileTab = 'watched' | 'watchlist' | 'reviews'
+type ProfileTab = 'watched' | 'watchlist' | 'reviews' | 'series'
 
 // ---------- Online, offline e visto por último ----------
 const OnlineContext = createContext<Set<string>>(new Set())
@@ -888,6 +890,7 @@ export function SocialPage({
   const [watchlist, setWatchlist] = useState<WatchlistMovie[]>([])
   const [movies, setMovies] = useState<Movie[]>([])
   const [profileLoading, setProfileLoading] = useState(false)
+  const series = useMySeries(userId)
   const [profileTab, setProfileTab] = useState<ProfileTab>('watched')
 
   const load = useCallback(async () => {
@@ -1240,7 +1243,13 @@ export function SocialPage({
                     className={profileTab === 'reviews' ? 'selected' : ''}
                     onClick={() => setProfileTab('reviews')}
                   >
-                    Avaliações ({evaluated.length})
+                    Avaliações ({evaluated.length + series.ratings.length})
+                  </button>
+                  <button
+                    className={profileTab === 'series' ? 'selected' : ''}
+                    onClick={() => setProfileTab('series')}
+                  >
+                    Séries ({series.watched.length})
                   </button>
                 </div>
 
@@ -1373,9 +1382,11 @@ export function SocialPage({
                     </div>
                     : <p className="muted">Este perfil ainda não tem avaliações.</p>
                 )}
+                {profileTab === 'series' && <SeriesShelf data={series} viewerId={me} mode="watched" />}
+                {profileTab === 'reviews' && <SeriesShelf data={series} viewerId={me} mode="reviews" />}
               </section>
 
-              {profileTab !== 'reviews' && reviewed.length > 0 && (
+              {profileTab !== 'reviews' && profileTab !== 'series' && reviewed.length > 0 && (
                 <section className="section-block">
                   <div className="section-heading">
                     <div>
