@@ -26,12 +26,10 @@ function Grid({ shows, onOpen }: { shows: Show[]; onOpen: (s: Show) => void }) {
   </button>)}</div>
 }
 
-export default function SeriesPage({ userId }: { userId: string }) {
+export default function SeriesPage({ onOpen }: { onOpen: (id: number) => void }) {
   const [anime, setAnime] = useState(false)
   const [query, setQuery] = useState('')
   const [shows, setShows] = useState<Show[]>([])
-  const [mine, setMine] = useState<Show[]>([])
-  const [open, setOpen] = useState<Show | null>(null)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -50,19 +48,6 @@ export default function SeriesPage({ userId }: { userId: string }) {
     return () => { alive = false; window.clearTimeout(timer) }
   }, [query, anime])
 
-  useEffect(() => {
-    if (open) return
-    let alive = true
-    async function load() {
-      const { data } = await db.from('series_ratings').select('series_id').eq('user_id', userId).order('updated_at', { ascending: false })
-      const ids = [...new Set((data ?? []).map(r => r.series_id as number))]
-      const result = await Promise.allSettled(ids.map(id => tmdb<Show>(`/tv/${id}`)))
-      if (alive) setMine(result.flatMap(r => r.status === 'fulfilled' ? [r.value] : []))
-    }
-    void load()
-    return () => { alive = false }
-  }, [userId, open])
-
   return <div style={{ display: 'grid', gap: 16 }}>
     <h1>Séries e animes</h1>
     <div style={{ display: 'flex', gap: 8 }}>
@@ -71,9 +56,7 @@ export default function SeriesPage({ userId }: { userId: string }) {
     </div>
     <input style={field} placeholder="Buscar pelo nome" value={query} onChange={e => setQuery(e.target.value)} />
     {error && <p className="muted">{error}</p>}
-    {!query && mine.length > 0 && <><h2>Suas avaliadas</h2><Grid shows={mine} onOpen={setOpen} /><h2>Populares</h2></>}
-    <Grid shows={shows} onOpen={setOpen} />
-    {open && <SeriesModal key={open.id} show={open} userId={userId} onClose={() => setOpen(null)} />}
+    <Grid shows={shows} onOpen={s => onOpen(-s.id)} />
   </div>
 }
 
@@ -85,8 +68,8 @@ export function useMySeries(userId: string) {
   const [data, setData] = useState<{ watched: Key[]; ratings: Row[]; shows: Show[] }>({ watched: [], ratings: [], shows: [] })
   const reload = useCallback(async () => {
     const [w, r] = await Promise.all([
-      db.from('series_watched').select('*').eq('user_id', userId).order('watched_at', { ascending: false }),
-      db.from('series_ratings').select('*').eq('user_id', userId).order('updated_at', { ascending: false }),
+      db.from('series_watched').select('*').eq('user_id', userId).gt('season', 0).order('watched_at', { ascending: false }),
+      db.from('series_ratings').select('*').eq('user_id', userId).gt('season', 0).order('updated_at', { ascending: false }),
     ])
     const watched = (w.data ?? []) as Key[]
     const ratings = (r.data ?? []) as Row[]
@@ -94,32 +77,32 @@ export function useMySeries(userId: string) {
     const found = await Promise.allSettled(ids.map(id => tmdb<Show>(`/tv/${id}`)))
     setData({ watched, ratings, shows: found.flatMap(x => x.status === 'fulfilled' ? [x.value] : []) })
   }, [userId])
-  useEffect(() => { void reload() }, [reload])
+  useEffect(() => { setData({ watched: [], ratings: [], shows: [] }); void reload() }, [reload])
   return { ...data, reload }
 }
 
 export function SeriesShelf({ data, viewerId, mode }: { data: ReturnType<typeof useMySeries>; viewerId: string; mode: 'watched' | 'reviews' }) {
-  const [open, setOpen] = useState<Show | null>(null)
+  const [open, setOpen] = useState<{ show: Show; key: Key } | null>(null)
   const items: (Key & Partial<Row>)[] = mode === 'watched' ? data.watched : data.ratings
   return <>
-    {items.length === 0 ? <p className="muted">{mode === 'watched' ? 'Nenhuma série ou episódio assistido.' : 'Nenhuma avaliação de série.'}</p>
+    {items.length === 0 ? <p className="muted">{mode === 'watched' ? 'Nenhum episódio assistido.' : 'Nenhuma avaliação de episódio.'}</p>
       : <div className="review-list">{items.map(item => {
         const show = data.shows.find(s => s.id === item.series_id)
         return <article className="review-card" key={`${item.series_id}-${item.season}-${item.episode}`}>
           <div><b>{show?.name ?? 'Série'}</b><span>{where(item)}{item.rating != null ? ` · ★ ${Number(item.rating).toFixed(1)} / 5` : ''}</span></div>
           {item.review && <p>{item.review}</p>}
-          {show && <button type="button" className="outline-button" onClick={() => setOpen(show)}>Ver série</button>}
+          {show && <button type="button" className="outline-button" onClick={() => setOpen({ show, key: item })}>Ver episódio</button>}
         </article>
       })}</div>}
-    {open && <SeriesModal show={open} userId={viewerId} onClose={() => { setOpen(null); void data.reload() }} />}
+    {open && <SeriesModal show={open.show} start={open.key} userId={viewerId} onClose={() => { setOpen(null); void data.reload() }} />}
   </>
 }
 
-function SeriesModal({ show, userId, onClose }: { show: Show; userId: string; onClose: () => void }) {
+export function SeriesModal({ show, userId, onClose, onProfile = openProfile, start }: { show: Show; userId: string; onClose: () => void; onProfile?: (id: string) => void; start?: Key }) {
   const [info, setInfo] = useState(show)
-  const [panel, setPanel] = useState<'show' | 'episode'>('show')
-  const [season, setSeason] = useState(0)
-  const [episode, setEpisode] = useState(0)
+  const [season, setSeason] = useState(start?.season ?? 0)
+  const [episode, setEpisode] = useState(start?.episode ?? 0)
+  const [loaded, setLoaded] = useState(false)
   const [episodes, setEpisodes] = useState<Episode[]>([])
   const [rows, setRows] = useState<Row[]>([])
   const [watched, setWatched] = useState<Key[]>([])
@@ -133,6 +116,7 @@ function SeriesModal({ show, userId, onClose }: { show: Show; userId: string; on
     if (r.error || w.error) setError((r.error ?? w.error)!.message)
     setRows((r.data ?? []) as Row[])
     setWatched((w.data ?? []) as Key[])
+    setLoaded(true)
   }, [show.id, userId])
 
   useEffect(() => { void load(); tmdb<Show>(`/tv/${show.id}`).then(setInfo).catch(() => {}) }, [load, show.id])
@@ -144,8 +128,8 @@ function SeriesModal({ show, userId, onClose }: { show: Show; userId: string; on
     return () => { alive = false }
   }, [season, show.id])
 
-  const key: Key = panel === 'show' ? { series_id: show.id, season: 0, episode: 0 } : { series_id: show.id, season, episode }
-  const ready = panel === 'show' || episode > 0
+  const key: Key = { series_id: show.id, season, episode }
+  const ready = loaded && episode > 0
   const here = ready ? rows.filter(r => r.season === key.season && r.episode === key.episode) : []
   const mine = here.find(r => r.user_id === userId)
   const done = watched.some(w => w.season === key.season && w.episode === key.episode)
@@ -168,18 +152,13 @@ function SeriesModal({ show, userId, onClose }: { show: Show; userId: string; on
       <div className="movie-modal-main">
         <div className="movie-modal-poster">{image && <img src={image} alt={info.name} />}</div>
         <div className="movie-modal-info">
-          <span className="eyebrow">DETALHES DA SÉRIE</span><h2>{info.name}</h2>
+          <span className="eyebrow">EPISÓDIOS</span><h2>{info.name}</h2>
           <div className="movie-modal-meta"><span>{info.first_air_date?.slice(0, 4)}</span><span>★ {info.vote_average?.toFixed(1) ?? '—'} TMDB</span></div>
           <p className="movie-overview">{info.overview || 'Sinopse não disponível.'}</p>
           {info.genres && <div className="genre-tags">{info.genres.map(g => <span key={g.id}>{g.name}</span>)}</div>}
         </div>
       </div>
       <div style={{ display: 'grid', gap: 12, marginTop: 20 }}>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" style={chip(panel === 'show')} onClick={() => setPanel('show')}>Avaliar série inteira</button>
-          <button type="button" style={chip(panel === 'episode')} onClick={() => setPanel('episode')}>Avaliar episódio</button>
-        </div>
-        {panel === 'episode' && <>
           <select style={select} value={season} onChange={e => { setSeason(Number(e.target.value)); setEpisode(0) }}>
             <option value={0}>Escolha a temporada</option>
             {info.seasons?.filter(s => s.season_number > 0).map(s => <option key={s.season_number} value={s.season_number}>{s.name}</option>)}
@@ -188,15 +167,14 @@ function SeriesModal({ show, userId, onClose }: { show: Show; userId: string; on
             <option value={0}>Escolha o episódio</option>
             {episodes.map(e => <option key={e.episode_number} value={e.episode_number}>{watched.some(w => w.season === season && w.episode === e.episode_number) ? '✓ ' : ''}{e.episode_number}. {e.name}</option>)}
           </select>}
-        </>}
         {error && <p className="muted">{error}</p>}
         {ready && <>
           <button type="button" className={done ? 'outline-button selected-action' : 'primary-button'} onClick={toggleWatched}>{done ? '✓ Assistido' : 'Marcar como assistido'}</button>
-          <Editor key={`${key.season}-${key.episode}-${mine ? 1 : 0}`} base={{ ...key, user_id: userId }} saved={mine} onSaved={load} />
+          <Editor key={`${key.season}-${key.episode}`} base={{ ...key, user_id: userId }} saved={mine} onSaved={load} />
           <h3>Avaliações · {where(key)}</h3>
           {here.length === 0 && <p className="muted">Ninguém avaliou ainda.</p>}
           {here.map(r => <div key={r.user_id}>
-            <button type="button" onClick={() => { onClose(); openProfile(r.user_id) }} style={{ display: 'flex', alignItems: 'center', gap: 10, border: 0, padding: 0, background: 'none', color: 'inherit', cursor: 'pointer' }}>
+            <button type="button" onClick={() => { onClose(); onProfile(r.user_id) }} style={{ display: 'flex', alignItems: 'center', gap: 10, border: 0, padding: 0, background: 'none', color: 'inherit', cursor: 'pointer' }}>
               <PresenceAvatar userId={r.user_id}>{r.profiles?.avatar_url
                 ? <img src={r.profiles.avatar_url} alt="" style={{ width: 40, height: 40, borderRadius: '50%', objectFit: 'cover', display: 'block' }} />
                 : <span style={{ width: 40, height: 40, borderRadius: '50%', background: '#1b2c4d', display: 'grid', placeItems: 'center' }}>{r.profiles?.display_name?.[0] ?? '?'}</span>}</PresenceAvatar>

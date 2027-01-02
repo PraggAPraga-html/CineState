@@ -1249,7 +1249,7 @@ export function SocialPage({
                     className={profileTab === 'series' ? 'selected' : ''}
                     onClick={() => setProfileTab('series')}
                   >
-                    Séries ({series.watched.length})
+                    Episódios ({series.watched.length})
                   </button>
                 </div>
 
