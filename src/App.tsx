@@ -4,8 +4,9 @@ import {
   ArrowDown, ArrowLeft, ArrowUpRight, Bookmark, Check, ChevronLeft, ChevronRight, Clapperboard,
   Compass, Film, Heart, Home, LogOut, Menu, Plus, Search, Settings,
   ShieldCheck, Sparkles, Star, Users, X, CalendarDays, Clock3, UserRound,
-  BarChart3, Copy, Camera, CircleHelp, LoaderCircle, SlidersHorizontal,
+  BarChart3, Copy, Camera, CircleHelp, LoaderCircle, SlidersHorizontal, Tv,
 } from 'lucide-react'
+import SeriesPage from './Series'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
 import { backdrop, discoverMovies, getGenres, getMovie, getMovies, today, getPersonMovies, getPopular, getTopRated, getTrending, isTmdbConfigured, poster, searchMovies, searchPeople } from './lib/tmdb'
 import type { CineGroup, GroupMember, GroupMovie, GroupRating, Movie, PersonalMovie, Profile, Tab, WatchlistMovie } from './types'
@@ -17,6 +18,7 @@ const STORAGE_NAV_KEY = 'cinestate:nav:v1'
 const tabs: { id: Tab; label: string; icon: typeof Home }[] = [
   { id: 'home', label: 'Início', icon: Home },
   { id: 'explore', label: 'Explorar', icon: Compass },
+  { id: 'series', label: 'Séries', icon: Tv },
   { id: 'lists', label: 'Minha lista', icon: Bookmark },
   { id: 'groups', label: 'Grupos', icon: Users },
   { id: 'profile', label: 'Perfil', icon: UserRound },
@@ -410,7 +412,7 @@ function Dashboard({ session, profile, onProfileChange }: DashboardProps) {
     <main className="main-area">
       <header className="topbar"><button className="icon-button mobile-menu-button" onClick={() => setMobileMenu(!mobileMenu)}><Menu size={20} /></button><div className="breadcrumb"><span>Seu espaço</span><b>/</b><strong>{chat ? 'Chat' : activeGroup ? activeGroup.name : tabs.find(t => t.id === tab)?.label}</strong></div><div className="topbar-right"><span className="topbar-date">SEU UNIVERSO, NO SEU RITMO</span><button className="outline-button" onClick={() => { setChat(null); setSocial('') }}><Users size={15} /> Amigos{pending > 0 ? ` (${pending})` : ''}<UnreadBadge count={totalUnread} /></button><button className="top-avatar" onClick={() => navTo('profile')} title="Abrir perfil"><Avatar profile={profile} size="sm" /></button></div></header>
       <div className="page-content">
-        {chat ? <ChatPage key={chat} me={session.user.id} otherId={chat} onBack={() => setChat(null)} onOpenProfile={id => { setChat(null); setSocial(id) }} onOpenMovie={openMovie} notify={notify} /> : social !== null ? <SocialPage userId={social} me={session.user.id} unread={unread} onOpen={setSocial} onOpenChat={setChat} onBack={() => setSocial(social && !activeGroup ? '' : null)} onOpenMovie={openMovie} onChange={() => void checkRequests()} notify={notify} /> : activeGroup ? <GroupPage group={activeGroup} currentUserId={session.user.id} onBack={() => setActiveGroup(null)} onGroupUpdated={handleGroupUpdated} onLeft={async () => { setActiveGroup(null); await refreshPersonal() }} onOpenMovie={openMovie} onOpenProfile={setSocial} notify={notify} /> : tab === 'home' ? <HomePage profile={profile} trending={trending} popular={popular} topRated={topRated} watchedCount={watched.length} groupCount={groups.length} onOpenMovie={openMovie} onExplore={() => navTo('explore')} onGroups={() => navTo('groups')} loading={loadingData} /> : tab === 'explore' ? <ExplorePage onOpenMovie={openMovie} /> : tab === 'lists' ? <ListsPage watched={watched} watchlist={watchlist} onOpenMovie={openMovie} /> : tab === 'groups' ? <GroupsPage groups={groups} onOpenGroup={setActiveGroup} onRefresh={refreshPersonal} notify={notify} /> : <ProfilePage profile={profile} watched={watched} watchlist={watchlist} groups={groups} onSave={updateProfile} onOpenMovie={openMovie} onRefresh={refreshPersonal} notify={notify} />}
+        {chat ? <ChatPage key={chat} me={session.user.id} otherId={chat} onBack={() => setChat(null)} onOpenProfile={id => { setChat(null); setSocial(id) }} onOpenMovie={openMovie} notify={notify} /> : social !== null ? <SocialPage userId={social} me={session.user.id} unread={unread} onOpen={setSocial} onOpenChat={setChat} onBack={() => setSocial(social && !activeGroup ? '' : null)} onOpenMovie={openMovie} onChange={() => void checkRequests()} notify={notify} /> : activeGroup ? <GroupPage group={activeGroup} currentUserId={session.user.id} onBack={() => setActiveGroup(null)} onGroupUpdated={handleGroupUpdated} onLeft={async () => { setActiveGroup(null); await refreshPersonal() }} onOpenMovie={openMovie} onOpenProfile={setSocial} notify={notify} /> : tab === 'series' ? <SeriesPage userId={session.user.id} /> : tab === 'home' ? <HomePage profile={profile} trending={trending} popular={popular} topRated={topRated} watchedCount={watched.length} groupCount={groups.length} onOpenMovie={openMovie} onExplore={() => navTo('explore')} onGroups={() => navTo('groups')} loading={loadingData} /> : tab === 'explore' ? <ExplorePage onOpenMovie={openMovie} /> : tab === 'lists' ? <ListsPage watched={watched} watchlist={watchlist} onOpenMovie={openMovie} /> : tab === 'groups' ? <GroupsPage groups={groups} onOpenGroup={setActiveGroup} onRefresh={refreshPersonal} notify={notify} /> : <ProfilePage profile={profile} watched={watched} watchlist={watchlist} groups={groups} onSave={updateProfile} onOpenMovie={openMovie} onRefresh={refreshPersonal} notify={notify} />}
       </div>
       {!chat && <footer className="tmdb-attribution">Este produto utiliza a API do TMDB, mas não é endossado nem certificado pelo TMDB. <a href="https://www.themoviedb.org/" target="_blank" rel="noreferrer">The Movie Database</a>.</footer>}
       <nav className="mobile-nav">{tabs.map(item => <button key={item.id} className={tab === item.id && !activeGroup ? 'mobile-nav-item active' : 'mobile-nav-item'} onClick={() => navTo(item.id)}><item.icon size={19} /><span>{item.label}</span></button>)}</nav>
@@ -1013,7 +1015,7 @@ function SurpriseMovieModal({ groupId, groupName, currentUserId, existingIds, on
 }
 
 // Cinco estrelas clicáveis: a metade esquerda vale meia estrela, a direita vale a estrela inteira
-function StarRating({ value, onChange, label, max = 5 }: { value: string; onChange: (next: string) => void; label: string; max?: 5 | 10 }) {
+export function StarRating({ value, onChange, label, max = 5 }: { value: string; onChange: (next: string) => void; label: string; max?: 5 | 10 }) {
   const current = value === '' ? 0 : Number(value)
   return <div role="group" aria-label={label} style={max === 10 ? { display: 'grid', gridTemplateColumns: 'repeat(5, 36px)', justifyContent: 'center', alignItems: 'center', gap: 6 } : { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
     {Array.from({ length: max }, (_, index) => index + 1).map(star => {

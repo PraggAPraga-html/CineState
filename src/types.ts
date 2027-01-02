@@ -76,4 +76,4 @@ export type GroupRating = {
   profile?: Profile
 }
 
-export type Tab = 'home' | 'explore' | 'lists' | 'groups' | 'profile'
+export type Tab = 'home' | 'explore' | 'series' | 'lists' | 'groups' | 'profile'
